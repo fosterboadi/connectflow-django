@@ -1,3 +1,4 @@
+from apps.chat_channels.push_api import register_push_device, unregister_push_device
 from django.urls import path, include
 from rest_framework import routers
 from apps.accounts.api_views import UserViewSet, NotificationViewSet, api_login, api_logout
@@ -84,6 +85,8 @@ router.register(r'leave-requests', LeaveRequestViewSet, basename='leave-request'
 router.register(r'leave-balances', LeaveBalanceViewSet, basename='leave-balance')
 
 urlpatterns = [
+    path("push-devices/register/", register_push_device, name="register-push-device"),
+    path("push-devices/unregister/", unregister_push_device, name="unregister-push-device"),
     path('login/', api_login, name='api_login'),
     path('logout/', api_logout, name='api_logout'),
     path('', include(router.urls)),

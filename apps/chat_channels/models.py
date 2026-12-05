@@ -843,3 +843,23 @@ class CallParticipant(models.Model):
     
     def __str__(self):
         return f"{self.user.username} in {self.call.room_id} - {self.status}"
+
+
+class ChatPushDevice(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    token = models.CharField(max_length=150, unique=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class ChatPushDelivery(models.Model):
+    message = models.ForeignKey(Message, on_delete=models.CASCADE)
+    device = models.ForeignKey(ChatPushDevice, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE)
+    available_at = models.DateTimeField(db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    ticket_id = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['message', 'device'], name='unique_chat_push_message_device'),
+        ]
