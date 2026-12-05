@@ -220,6 +220,8 @@ class Message(models.Model):
         editable=False
     )
     
+    client_message_id = models.UUIDField(null=True, blank=True, editable=False)
+
     message_type = models.CharField(
         max_length=10,
         choices=MessageType.choices,
@@ -383,6 +385,12 @@ class Message(models.Model):
         verbose_name = _('Message')
         verbose_name_plural = _('Messages')
         ordering = ['-is_pinned', 'created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['channel', 'sender', 'client_message_id'],
+                name='unique_message_client_id_per_sender_channel',
+            ),
+        ]
         indexes = [
             models.Index(fields=['channel', 'created_at']),
             models.Index(fields=['sender', 'created_at']),

@@ -53,6 +53,20 @@ class PinMessageTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.url = f'/api/v1/messages/{self.message.id}/pin/'
 
+    def test_send_retry_returns_original_message_without_rebroadcasting(self):
+        retry_id = str(uuid.uuid4())
+        payload = {'channel': str(self.channel.pk), 'content': 'Send once', 'client_message_id': retry_id}
+
+        with self.captureOnCommitCallbacks() as callbacks:
+            first = self.client.post('/api/v1/messages/', payload, format='json')
+            retry = self.client.post('/api/v1/messages/', payload, format='json')
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(first.data['id'], retry.data['id'])
+        self.assertEqual(Message.objects.filter(client_message_id=retry_id).count(), 1)
+        self.assertEqual(len(callbacks), 1)
+
     def test_inbox_shows_preview_unread_count_and_replies(self):
         from django.urls import reverse
 
