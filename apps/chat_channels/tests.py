@@ -53,6 +53,30 @@ class PinMessageTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.url = f'/api/v1/messages/{self.message.id}/pin/'
 
+    def test_inbox_shows_preview_unread_count_and_replies(self):
+        from django.urls import reverse
+
+        teammate = User.objects.create_user(username='teammate', email='teammate@example.com')
+        self.channel.members.add(teammate)
+        reply = Message.objects.create(
+            channel=self.channel, sender=teammate, content='A reply', parent_message=self.message,
+        )
+        channel_url = reverse('channel-detail', args=[self.channel.pk])
+        timeline_url = reverse('channel-messages', args=[self.channel.pk])
+        mark_url = reverse('channel-mark-read', args=[self.channel.pk])
+
+        channel = self.client.get(channel_url).data
+        self.assertEqual(channel['last_message']['content'], 'A reply')
+        self.assertEqual(channel['unread_count'], 1)
+        self.assertEqual([item['id'] for item in self.client.get(timeline_url).data], [str(self.message.pk)])
+        self.assertEqual(
+            [item['id'] for item in self.client.get(timeline_url, {'include_replies': 'true'}).data],
+            [str(self.message.pk), str(reply.pk)],
+        )
+        self.assertEqual(self.client.post(mark_url, {'message_id': str(reply.pk)}).status_code, 204)
+        self.assertEqual(self.client.post(mark_url, {'message_id': str(reply.pk)}).status_code, 204)
+        self.assertEqual(self.client.get(channel_url).data['unread_count'], 0)
+
     def test_pin_message(self):
         response = self.client.post(self.url)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
