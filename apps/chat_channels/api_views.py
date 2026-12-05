@@ -2,6 +2,7 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
+from django.core.exceptions import ValidationError
 from .models import Channel, Message, Attachment, MessageReaction, MessageReadReceipt, ChannelNotificationSettings
 from .serializers import (
     ChannelSerializer, MessageSerializer, AttachmentSerializer, 
@@ -12,7 +13,8 @@ from .serializers import (
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce, JSONObject
 
 class ChannelViewSet(viewsets.ModelViewSet):
     serializer_class = ChannelSerializer
@@ -42,10 +44,20 @@ class ChannelViewSet(viewsets.ModelViewSet):
         return Channel.objects.filter(visibility, is_archived=False).distinct()
 
     def get_queryset(self):
-        from django.db.models import Count
-        return self.get_queryset_for_user(self.request.user).prefetch_related('members').annotate(
-            member_count_annotated=Count('members')
-        ).order_by('-created_at')
+        user = self.request.user
+        channel_messages = Message.objects.filter(channel_id=OuterRef('pk'))
+        latest = channel_messages.order_by('-created_at', '-pk').annotate(
+            preview=JSONObject(content='content', created_at='created_at', sender_name='sender__username')
+        ).values('preview')[:1]
+        unread = channel_messages.exclude(sender=user).exclude(
+            read_receipts__user=user
+        ).order_by().values('channel_id').annotate(total=Count('pk')).values('total')
+        return self.get_queryset_for_user(user).select_related('shared_project').prefetch_related('members').annotate(
+            member_count_annotated=Count('members', distinct=True),
+            last_message=Subquery(latest),
+            unread_count=Coalesce(Subquery(unread), Value(0)),
+            latest_message_at=Subquery(channel_messages.order_by('-created_at', '-pk').values('created_at')[:1]),
+        ).order_by(Coalesce('latest_message_at', 'created_at').desc(), '-pk')
 
     def perform_create(self, serializer):
         channel = serializer.save(created_by=self.request.user)
@@ -54,9 +66,32 @@ class ChannelViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def messages(self, request, pk=None):
         channel = self.get_object()
-        messages = Message.objects.filter(channel=channel, parent_message__isnull=True).order_by('-is_pinned', 'created_at')
+        messages = Message.objects.filter(channel=channel).select_related(
+            'sender', 'parent_message__sender',
+        ).prefetch_related('attachments', 'reactions__user')
+        if request.query_params.get('include_replies') == 'true':
+            messages = messages.order_by('created_at', 'pk')
+        else:
+            messages = messages.filter(parent_message__isnull=True).order_by('-is_pinned', 'created_at')
         serializer = MessageSerializer(messages, many=True, context={'request': request})
         return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def mark_read(self, request, pk=None):
+        channel = self.get_object()
+        try:
+            through = Message.objects.get(channel=channel, pk=request.data.get('message_id'))
+        except (Message.DoesNotExist, ValidationError, TypeError, ValueError):
+            return Response({'detail': 'Select a message in this channel.'}, status=status.HTTP_400_BAD_REQUEST)
+        unread = Message.objects.filter(channel=channel, created_at__lte=through.created_at).exclude(
+            sender=request.user
+        ).exclude(read_receipts__user=request.user)
+        receipts = [
+            MessageReadReceipt(message_id=message_id, user=request.user)
+            for message_id in unread.values_list('pk', flat=True)
+        ]
+        MessageReadReceipt.objects.bulk_create(receipts, ignore_conflicts=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 class MessageViewSet(viewsets.ModelViewSet):
     serializer_class = MessageSerializer

@@ -114,12 +114,16 @@ class MessageSerializer(serializers.ModelSerializer):
 class ChannelSerializer(serializers.ModelSerializer):
     member_count = serializers.SerializerMethodField()
     display_name = serializers.SerializerMethodField(required=False)
+    project_name = serializers.CharField(source='shared_project.name', read_only=True, default=None)
+    last_message = serializers.JSONField(read_only=True, default=None)
+    unread_count = serializers.IntegerField(read_only=True, default=0)
     
     class Meta:
         model = Channel
         fields = [
             'id', 'name', 'description', 'channel_type', 'organization', 
-            'is_private', 'read_only', 'member_count', 'created_at', 'display_name'
+            'is_private', 'read_only', 'member_count', 'created_at', 'display_name',
+            'project_name', 'last_message', 'unread_count'
         ]
         read_only_fields = ['organization']
 
