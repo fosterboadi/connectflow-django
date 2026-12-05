@@ -1,4 +1,4 @@
-from rest_framework import viewsets, permissions, status
+from rest_framework import viewsets, permissions, serializers, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
@@ -100,11 +100,45 @@ class MessageViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return Message.objects.filter(channel__in=ChannelViewSet().get_queryset_for_user(self.request.user))
 
-    def perform_create(self, serializer):
-        channel = serializer.validated_data['channel']
+    def create(self, request, *args, **kwargs):
+        if 'client_message_id' not in request.data:
+            return super().create(request, *args, **kwargs)
+
+        field = serializers.UUIDField()
+        try:
+            client_message_id = field.run_validation(request.data['client_message_id'])
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError({'client_message_id': error.detail}) from error
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        channel = data.pop('channel')
+        self._require_post_access(channel)
+        if data.get('voice_message'):
+            raise serializers.ValidationError({'client_message_id': 'Retry keys are supported for text sends.'})
+
+        message, created = Message.all_objects.get_or_create(
+            channel=channel,
+            sender=request.user,
+            client_message_id=client_message_id,
+            defaults=data,
+        )
+        if message.is_deleted:
+            return Response({'detail': 'This message was already sent and has been deleted.'}, status=status.HTTP_410_GONE)
+        if created:
+            self._broadcast_created_message(message)
+        return Response(self.get_serializer(message).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    def _require_post_access(self, channel):
         if not channel.can_user_post(self.request.user):
             raise PermissionDenied("You do not have permission to post in this channel.")
-        message = serializer.save(sender=self.request.user)
+
+    def perform_create(self, serializer):
+        self._require_post_access(serializer.validated_data['channel'])
+        self._broadcast_created_message(serializer.save(sender=self.request.user))
+
+    def _broadcast_created_message(self, message):
         transaction.on_commit(
             lambda: self._broadcast(message, 'chat_message'),
             using=message._state.db,
