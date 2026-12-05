@@ -6,6 +6,10 @@ from apps.chat_channels.serializers import MessageReactionSerializer
 from rest_framework.test import APIClient
 from rest_framework import status
 import uuid
+import asyncio
+from unittest.mock import patch
+from asgiref.sync import async_to_sync
+from channels.layers import InMemoryChannelLayer
 
 User = get_user_model()
 
@@ -56,6 +60,49 @@ class PinMessageTests(TestCase):
         
         self.message.refresh_from_db()
         self.assertTrue(self.message.is_pinned)
+
+    def test_rest_reply_publishes_saved_message_to_chat_group(self):
+        layer = InMemoryChannelLayer()
+        subscriber = async_to_sync(layer.new_channel)()
+        async_to_sync(layer.group_add)(f'chat_{self.channel.pk}', subscriber)
+
+        with patch('apps.chat_channels.api_views.get_channel_layer', return_value=layer):
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                response = self.client.post('/api/v1/messages/', {
+                    'channel': str(self.channel.pk),
+                    'content': 'Reply from mobile',
+                    'parent_message': str(self.message.pk),
+                }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(len(callbacks), 1)
+        async def receive():
+            return await asyncio.wait_for(layer.receive(subscriber), timeout=1)
+
+        event = async_to_sync(receive)()
+        self.assertEqual(event['type'], 'chat_message')
+        self.assertEqual(event['message_id'], response.data['id'])
+        self.assertEqual(event['parent_details']['id'], str(self.message.pk))
+        self.assertEqual(event['message'], 'Reply from mobile')
+
+    def test_rest_rejects_parent_from_another_channel(self):
+        other_channel = Channel.objects.create(
+            name='other',
+            organization=self.org,
+            channel_type=Channel.ChannelType.TEAM,
+            created_by=self.user,
+        )
+        other_channel.members.add(self.user)
+        with self.captureOnCommitCallbacks() as callbacks:
+            response = self.client.post('/api/v1/messages/', {
+                'channel': str(other_channel.pk),
+                'content': 'Reply in the wrong channel',
+                'parent_message': str(self.message.pk),
+            }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('parent_message', response.data)
+        self.assertFalse(callbacks)
 
     def test_unpin_message(self):
         self.message.is_pinned = True

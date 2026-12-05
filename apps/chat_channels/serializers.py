@@ -86,6 +86,13 @@ class MessageSerializer(serializers.ModelSerializer):
             )
         return channel
 
+    def validate(self, attrs):
+        channel = attrs.get('channel', getattr(self.instance, 'channel', None))
+        parent = attrs.get('parent_message', getattr(self.instance, 'parent_message', None))
+        if parent and channel and parent.channel_id != channel.pk:
+            raise serializers.ValidationError({'parent_message': 'Replies must stay in the same channel.'})
+        return attrs
+
     def get_parent_details(self, obj):
         if obj.parent_message:
             return {
