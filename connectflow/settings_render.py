@@ -122,11 +122,12 @@ CSRF_TRUSTED_ORIGINS = [
 
 # CORS settings - Fix wildcard issue
 CORS_ALLOW_ALL_ORIGINS = False
-CORS_ALLOWED_ORIGINS = [
+CORS_ALLOWED_ORIGINS = ['https://connectflow-mobile.vercel.app']
+CORS_ALLOWED_ORIGINS.extend(
     origin.strip()
     for origin in os.environ.get('CONNECTFLOW_WEB_ORIGINS', '').split(',')
     if origin.strip()
-]
+)
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^https://.*\.onrender\.com$",
     r"^https://.*\.app\.github\.dev$",
