@@ -3,6 +3,7 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from django.utils import timezone
 from .models import Channel, Message
+from .socket_ticket import PREFIX, ticket_user_id
 from django.contrib.auth import get_user_model
 
 User = get_user_model()
@@ -10,10 +11,14 @@ User = get_user_model()
 class ChatConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         self.channel_id = self.scope['url_route']['kwargs']['channel_id']
-        self.room_group_name = f'chat_{self.channel_id}'
+        protocol = next((value for value in self.scope.get('subprotocols', []) if value.startswith(PREFIX)), None)
+        self.ticket_authenticated = protocol is not None
         self.user = self.scope["user"]
+        if protocol:
+            user_id = ticket_user_id(protocol, self.channel_id)
+            self.user = await self.get_socket_user(user_id) if user_id else None
 
-        if not self.user.is_authenticated:
+        if not self.user or not self.user.is_authenticated:
             await self.close()
             return
 
@@ -22,13 +27,14 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.close()
             return
 
+        self.room_group_name = f'chat_{self.channel_id}'
         # Join room group
         await self.channel_layer.group_add(
             self.room_group_name,
             self.channel_name
         )
 
-        await self.accept()
+        await self.accept(subprotocol=protocol)
 
         # Update user status to ONLINE
         await self.update_user_status('ONLINE')
@@ -74,7 +80,11 @@ class ChatConsumer(AsyncWebsocketConsumer):
             }))
             return
         
+        if not isinstance(data, dict):
+            return
         message_type = data.get('type', 'chat_message')
+        if self.ticket_authenticated and message_type != 'typing':
+            return
 
         if message_type == 'chat_message':
             message_id = data.get('message_id')
@@ -390,6 +400,10 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if self.user.organization:
             return self.user.organization.name
         return None
+
+    @database_sync_to_async
+    def get_socket_user(self, user_id):
+        return User.objects.filter(pk=user_id, is_active=True).first()
 
     @database_sync_to_async
     def check_channel_access(self):

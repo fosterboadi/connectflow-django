@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError
+from .socket_ticket import issue_ticket
 from .models import Channel, Message, Attachment, MessageReaction, MessageReadReceipt, ChannelNotificationSettings
 from .serializers import (
     ChannelSerializer, MessageSerializer, AttachmentSerializer, 
@@ -19,6 +20,15 @@ from django.db.models.functions import Coalesce, JSONObject
 class ChannelViewSet(viewsets.ModelViewSet):
     serializer_class = ChannelSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    @action(detail=True, methods=['post'], url_path='socket-ticket')
+    def socket_ticket(self, request, pk=None):
+        channel = self.get_object()
+        if not channel.can_user_view(request.user):
+            raise PermissionDenied("You do not have permission to view this channel.")
+        response = Response({'protocol': issue_ticket(request.user, channel)})
+        response['Cache-Control'] = 'no-store'
+        return response
 
     @staticmethod
     def get_queryset_for_user(user):
