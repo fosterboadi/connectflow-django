@@ -11,6 +11,7 @@ from .serializers import (
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.db import transaction
 from django.db.models import Q
 
 class ChannelViewSet(viewsets.ModelViewSet):
@@ -65,7 +66,15 @@ class MessageViewSet(viewsets.ModelViewSet):
         return Message.objects.filter(channel__in=ChannelViewSet().get_queryset_for_user(self.request.user))
 
     def perform_create(self, serializer):
-        serializer.save(sender=self.request.user)
+        channel = serializer.validated_data['channel']
+        if not channel.can_user_post(self.request.user):
+            raise PermissionDenied("You do not have permission to post in this channel.")
+        message = serializer.save(sender=self.request.user)
+        transaction.on_commit(
+            lambda: self._broadcast(message, 'chat_message'),
+            using=message._state.db,
+            robust=True,
+        )
 
     def perform_destroy(self, instance):
         if instance.sender != self.request.user and not self.request.user.is_admin:
@@ -324,6 +333,8 @@ class MessageViewSet(viewsets.ModelViewSet):
             s_data = serializer.data
             data.update({
                 'message': s_data['content'],
+                'message_type': s_data['message_type'],
+                'status': s_data['status'],
                 'sender_id': s_data['sender'],
                 'sender_name': s_data['sender_details']['full_name'] if s_data['sender_details'] else 'Unknown',
                 'sender_avatar': s_data['sender_details']['avatar'] if s_data['sender_details'] else None,
