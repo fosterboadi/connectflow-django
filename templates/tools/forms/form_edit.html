@@ -88,7 +88,7 @@
                     </div>
                 </div>
                 <div class="flex space-x-2">
-                    <span id="reorder-status" class="hidden animate-pulse text-xs font-bold text-green-600 bg-green-50 px-3 py-1.5 rounded-lg self-center">Order saved!</span>
+                    <span id="reorder-status" role="status" class="hidden animate-pulse text-xs font-bold text-green-600 bg-green-50 px-3 py-1.5 rounded-lg self-center">Order saved!</span>
                     <button onclick="showAddFieldModal()" 
                             class="bg-blue-600 text-white px-5 py-2 rounded-xl text-sm font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-200 flex items-center">
                         Add New Field
@@ -120,8 +120,8 @@
                                     </span>
                                     {% endif %}
                                 </div>
-                                <div class="opacity-0 group-hover:opacity-100 transition-opacity flex space-x-1">
-                                    <button onclick="deleteField('{{ field.id }}')" 
+                                <div class="flex space-x-1">
+                                    <button type="button" aria-label="Delete {{ field.label }}" onclick="deleteField('{{ field.id }}')"
                                             class="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all">
                                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
@@ -316,17 +316,20 @@ function selectFieldType(type, btn) {
 
 document.addEventListener('DOMContentLoaded', function() {
     const el = document.getElementById('fields-list');
-    if (el) {
-        Sortable.create(el, {
-            animation: 250,
-            handle: '.drag-handle',
-            ghostClass: 'sortable-ghost',
-            onEnd: function() {
-                const fieldIds = Array.from(el.querySelectorAll('.field-card')).map(item => item.dataset.id);
-                saveOrder(fieldIds);
-            }
-        });
+    if (!el) return;
+    if (!window.Sortable) {
+        el.querySelectorAll('.drag-handle').forEach(handle => handle.classList.add('hidden'));
+        return;
     }
+    window.Sortable.create(el, {
+        animation: 250,
+        handle: '.drag-handle',
+        ghostClass: 'sortable-ghost',
+        onEnd: function() {
+            const fieldIds = Array.from(el.querySelectorAll('.field-card')).map(item => item.dataset.id);
+            saveOrder(fieldIds);
+        }
+    });
 });
 
 function saveOrder(fieldIds) {
@@ -342,12 +345,15 @@ function saveOrder(fieldIds) {
         },
         body: JSON.stringify({ field_ids: fieldIds })
     })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            status.textContent = 'Order updated!';
-            setTimeout(() => status.classList.add('hidden'), 2000);
-        }
+    .then(async response => {
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error('Order could not be saved');
+        status.textContent = 'Order updated!';
+        setTimeout(() => status.classList.add('hidden'), 2000);
+    })
+    .catch(() => {
+        status.textContent = 'Order could not be saved. Reload to restore the saved order.';
+        status.classList.remove('hidden');
     });
 }
 

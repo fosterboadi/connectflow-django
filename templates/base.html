@@ -100,88 +100,7 @@
         </div>
 
         <nav class="flex-1 px-4 space-y-2 mt-4 overflow-y-auto custom-scrollbar">
-            {% if user|has_module_access:"dashboard" %}
-            <a href="{% url 'accounts:dashboard' %}" class="sidebar-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
-                Dashboard
-            </a>
-            {% endif %}
-
-            {% if user|has_module_access:"channels" %}
-            <a href="{% url 'chat_channels:channel_list' %}" class="sidebar-link {% if 'chat_channels' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"></path></svg>
-                Channels
-            </a>
-            {% endif %}
-
-            {% if user|has_module_access:"projects" %}
-            <a href="{% url 'organizations:shared_project_list' %}" class="sidebar-link {% if 'projects' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path></svg>
-                Projects
-            </a>
-            {% endif %}
-
-            {% if user|has_module_access:"organization" %}
-            <a href="{% url 'organizations:overview' %}" class="sidebar-link {% if request.resolver_match.url_name == 'overview' or request.resolver_match.url_name == 'organization_settings' %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
-                My Organization
-            </a>
-            {% endif %}
-
-            {% if user|has_module_access:"members" %}
-            <a href="{% url 'organizations:member_directory' %}" class="sidebar-link {% if request.resolver_match.url_name == 'member_directory' %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
-                Member Directory
-            </a>
-            {% endif %}
-
-            <!-- Corporate Tools Section -->
-            <div class="pt-4 pb-2">
-                <p class="px-4 text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Tools</p>
-            </div>
-
-            <a href="{% url 'tools:dashboard' %}" class="sidebar-link {% if 'tools' in request.path and 'performance' not in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z"></path></svg>
-                Corporate Tools
-            </a>
-
-            {% if user.is_manager or user.is_admin %}
-            <a href="{% url 'performance:team_overview' %}" class="sidebar-link {% if 'performance' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
-                Performance
-            </a>
-            {% else %}
-            <a href="{% url 'performance:my_dashboard' %}" class="sidebar-link {% if 'performance' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
-                My Performance
-            </a>
-            {% endif %}
-
-            <div class="pt-4 pb-2">
-                <p class="px-4 text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">Management</p>
-            </div>
-
-            <a href="{% url 'accounts:profile_settings' %}" class="sidebar-link {% if 'profile' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
-                Settings
-            </a>
-
-            <a href="{% url 'support:ticket_list' %}" class="sidebar-link {% if 'support' in request.path and 'chat' not in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
-                Support Tickets
-            </a>
-
-            <a href="{% url 'support:chatbot' %}" class="sidebar-link {% if 'support/chat' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
-                AI Assistant
-            </a>
-
-            {% if user.role == 'SUPER_ADMIN' and user.is_staff %}
-            <a href="{% url 'accounts:platform_dashboard' %}" class="sidebar-link {% if 'platform' in request.path %}active{% endif %}">
-                <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
-                Platform Admin
-            </a>
-            {% endif %}
+            {% include 'includes/workspace_navigation.html' %}
         </nav>
 
         <!-- User Mini Profile -->
@@ -239,59 +158,15 @@
 
     <!-- MOBILE MENU OVERLAY -->
     {% if user.is_authenticated %}
-    <div id="mobile-menu" class="hidden fixed inset-0 z-40 lg:hidden" style="display:none;" aria-hidden="true">
-        <div class="fixed inset-0 bg-gray-600/50 backdrop-blur-sm transition-opacity" aria-hidden="true"></div>
+    <div id="mobile-menu" role="dialog" aria-modal="true" aria-label="Workspace navigation" class="hidden fixed inset-0 z-[60] lg:hidden" style="display:none;" aria-hidden="true">
+        <div id="mobile-menu-backdrop" class="fixed inset-0 bg-gray-600/50 backdrop-blur-sm transition-opacity" aria-hidden="true"></div>
         <div class="fixed inset-y-0 left-0 max-w-xs w-full bg-white dark:bg-gray-800 shadow-2xl z-50 flex flex-col">
             <div class="p-6 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center">
-                <a href="/" class="text-2xl font-bold tracking-tight text-indigo-600">ConnectFlow Pro</a>
+                <a href="{% url 'accounts:dashboard' %}" class="text-2xl font-bold tracking-tight text-indigo-600">ConnectFlow Pro</a>
+                <button type="button" id="mobile-menu-close" aria-label="Close mobile menu" class="rounded-lg px-3 py-2 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">✕</button>
             </div>
-            <nav class="flex-1 px-4 py-6 space-y-2 overflow-y-auto">
-                {% if user|has_module_access:"dashboard" %}
-                <a href="{% url 'accounts:dashboard' %}" class="sidebar-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
-                    Dashboard
-                </a>
-                {% endif %}
-
-                {% if user|has_module_access:"channels" %}
-                <a href="{% url 'chat_channels:channel_list' %}" class="sidebar-link {% if 'chat_channels' in request.path %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"></path></svg>
-                    Channels
-                </a>
-                {% endif %}
-
-                {% if user|has_module_access:"projects" %}
-                <a href="{% url 'organizations:shared_project_list' %}" class="sidebar-link {% if 'projects' in request.path %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path></svg>
-                    Projects
-                </a>
-                {% endif %}
-
-                {% if user|has_module_access:"organization" %}
-                <a href="{% url 'organizations:overview' %}" class="sidebar-link {% if request.resolver_match.url_name == 'overview' %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
-                    Organization
-                </a>
-                {% endif %}
-
-                <div class="pt-4 pb-2">
-                    <p class="px-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Settings</p>
-                </div>
-
-                <a href="{% url 'accounts:profile_settings' %}" class="sidebar-link {% if 'profile' in request.path %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
-                    My Profile
-                </a>
-
-                <a href="{% url 'support:ticket_list' %}" class="sidebar-link {% if 'support' in request.path and 'chat' not in request.path %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
-                    Support Tickets
-                </a>
-
-                <a href="{% url 'support:chatbot' %}" class="sidebar-link {% if 'support/chat' in request.path %}active{% endif %}">
-                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
-                    AI Assistant
-                </a>
+            <nav aria-label="Workspace" class="flex-1 px-4 py-6 space-y-2 overflow-y-auto">
+                {% include 'includes/workspace_navigation.html' %}
             </nav>
             <div class="p-4 border-t border-gray-100 dark:border-gray-700">
                 <a href="{% url 'accounts:logout' %}" class="flex items-center justify-center w-full py-3 bg-red-50 text-red-600 text-xs font-black uppercase tracking-widest rounded-xl transition">
@@ -310,7 +185,7 @@
                     <a href="/" class="text-xl font-bold tracking-tight text-white">ConnectFlow Pro</a>
                 {% else %}
                     <!-- Mobile Menu Button -->
-                    <button id="mobile-menu-btn" aria-label="Toggle mobile menu" class="lg:hidden p-2 text-white hover:bg-white/10 rounded-lg transition">
+                    <button id="mobile-menu-btn" aria-label="Toggle mobile menu" aria-controls="mobile-menu" aria-expanded="false" class="lg:hidden p-2 text-white hover:bg-white/10 rounded-lg transition">
                         <svg id="hamburger-icon" class="w-6 h-6" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
                         <svg id="close-icon" class="hidden w-6 h-6" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                     </button>
@@ -918,19 +793,30 @@
         const closeIcon = document.getElementById('close-icon');
         
         if (mobileMenuBtn && mobileMenu) {
+            const mobileMenuClose = document.getElementById('mobile-menu-close');
+            const workspaceContent = mobileMenu.nextElementSibling;
+            const bottomNavigation = document.querySelector('.mobile-bottom-nav');
+            const desktopViewport = window.matchMedia('(min-width: 1024px)');
             const openMobileMenu = () => {
                 mobileMenu.style.display = 'block';
                 mobileMenu.classList.remove('hidden');
                 mobileMenu.setAttribute('aria-hidden', 'false');
+                mobileMenuBtn.setAttribute('aria-expanded', 'true');
                 document.body.style.overflow = 'hidden';
                 hamburgerIcon.classList.add('hidden');
                 closeIcon.classList.remove('hidden');
+                mobileMenuClose.focus();
+                workspaceContent.inert = true;
+                if (bottomNavigation) bottomNavigation.inert = true;
             };
 
             const closeMobileMenu = () => {
+                workspaceContent.inert = false;
+                if (bottomNavigation) bottomNavigation.inert = false;
                 mobileMenu.style.display = 'none';
                 mobileMenu.classList.add('hidden');
                 mobileMenu.setAttribute('aria-hidden', 'true');
+                mobileMenuBtn.setAttribute('aria-expanded', 'false');
                 document.body.style.overflow = '';
                 hamburgerIcon.classList.remove('hidden');
                 closeIcon.classList.add('hidden');
@@ -948,13 +834,16 @@
                 }
             });
             
-            // Close mobile menu when clicking outside
-            document.addEventListener('click', (e) => {
-                if (!mobileMenu.contains(e.target) && !mobileMenuBtn.contains(e.target)) {
-                    closeMobileMenu();
-                }
+            const dismissMobileMenu = () => {
+                closeMobileMenu();
+                mobileMenuBtn.focus();
+            };
+            mobileMenuClose.addEventListener('click', dismissMobileMenu);
+            document.getElementById('mobile-menu-backdrop').addEventListener('click', dismissMobileMenu);
+            desktopViewport.addEventListener('change', (event) => {
+                if (event.matches && mobileMenuBtn.getAttribute('aria-expanded') === 'true') closeMobileMenu();
             });
-            
+
             // Close mobile menu when clicking a link
             const mobileMenuLinks = mobileMenu.querySelectorAll('a');
             mobileMenuLinks.forEach(link => {
@@ -964,8 +853,21 @@
             });
 
             document.addEventListener('keydown', (e) => {
+                if (mobileMenuBtn.getAttribute('aria-expanded') !== 'true') return;
                 if (e.key === 'Escape') {
-                    closeMobileMenu();
+                    e.preventDefault();
+                    dismissMobileMenu();
+                } else if (e.key === 'Tab') {
+                    const items = mobileMenu.querySelectorAll('a[href], button');
+                    const first = items[0];
+                    const last = items[items.length - 1];
+                    if (e.shiftKey && document.activeElement === first) {
+                        e.preventDefault();
+                        last.focus();
+                    } else if (!e.shiftKey && document.activeElement === last) {
+                        e.preventDefault();
+                        first.focus();
+                    }
                 }
             });
         }
