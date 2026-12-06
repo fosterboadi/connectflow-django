@@ -109,7 +109,7 @@ class Document(models.Model):
 
 def document_upload_path(instance, filename):
     # Upload to organization-specific folder
-    return f"documents/org_{instance.document.organization.id}/{instance.document.id}/{filename}"
+    return f"documents/org_{instance.document.organization.id}/{instance.document.id}/v{instance.version_number}/{filename}"
 
 class DocumentVersion(models.Model):
     """Individual version of a document"""
@@ -121,7 +121,7 @@ class DocumentVersion(models.Model):
     )
     version_number = models.IntegerField(default=1)
     
-    file = models.FileField(upload_to=document_upload_path)
+    file = models.FileField(upload_to=document_upload_path, max_length=512)
     file_name = models.CharField(max_length=255)
     file_size = models.BigIntegerField()
     file_type = models.CharField(max_length=100)
