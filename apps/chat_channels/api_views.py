@@ -56,7 +56,10 @@ class ChannelViewSet(viewsets.ModelViewSet):
             visibility |= Q(shared_project__members=user)
             if user.is_admin:
                 visibility |= Q(organization_id=user.organization_id)
-        return Channel.objects.filter(visibility, is_archived=False).distinct()
+        return Channel.objects.filter(visibility, is_archived=False).filter(
+            Q(shared_project__isnull=True) | Q(shared_project__members=user),
+            Q(parent_channel__shared_project__isnull=True) | Q(parent_channel__shared_project__members=user),
+        ).distinct()
 
     def get_queryset(self):
         user = self.request.user

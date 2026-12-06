@@ -159,6 +159,15 @@ class Channel(models.Model):
     
     def can_user_view(self, user):
         """Check if user can view this channel."""
+        parent = self.parent_channel
+        visited = {self.pk}
+        while parent is not None:
+            if parent.pk in visited:
+                return False
+            visited.add(parent.pk)
+            if parent.shared_project_id and not parent.shared_project.members.filter(pk=user.pk).exists():
+                return False
+            parent = parent.parent_channel
         # If it's a shared project channel, only project members can view
         if self.shared_project:
             return user in self.shared_project.members.all()

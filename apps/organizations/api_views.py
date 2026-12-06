@@ -23,6 +23,8 @@ from .serializers import (
     ComplianceRequirementSerializer, ComplianceEvidenceSerializer
 )
 from .permissions import HasSubscriptionFeature
+from .project_access import can_manage_project_members, remove_project_member, restore_project_member
+from .models import ProjectRemoval
 
 class OrganizationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = OrganizationSerializer
@@ -99,6 +101,8 @@ class SharedProjectViewSet(viewsets.ModelViewSet):
         project = SharedProject.objects.select_for_update().filter(access_code=code).first()
         if project is None:
             raise ValidationError({'access_code': 'Invalid project code.'})
+        if ProjectRemoval.objects.filter(project=project, user=user).exists():
+            raise PermissionDenied('A project manager must restore your access before you can rejoin.')
         organization_id = user.organization_id
         if project.host_organization_id != organization_id and not project.guest_organizations.filter(pk=organization_id).exists():
             if not user.is_admin:
@@ -137,6 +141,32 @@ class SharedProjectViewSet(viewsets.ModelViewSet):
             {'id': member.pk, 'username': member.username, 'full_name': member.get_full_name()}
             for member in project.members.filter(is_active=True).order_by('first_name', 'last_name', 'username')
         ])
+
+    @action(detail=True, methods=['get'], url_path='membership')
+    def membership(self, request, pk=None):
+        project = self.get_object()
+        can_manage = can_manage_project_members(request.user, project)
+        members = [{
+            'id': member.pk, 'username': member.username, 'full_name': member.get_full_name(),
+            'can_remove': can_manage and member.pk not in (request.user.pk, project.created_by_id)
+            and not member.is_superuser and member.role != User.Role.SUPER_ADMIN,
+        } for member in project.members.filter(is_active=True).order_by('username')]
+        removed = [{
+            'id': entry.user_id, 'username': entry.user.username, 'full_name': entry.user.get_full_name(),
+        } for entry in ProjectRemoval.objects.filter(project=project).select_related('user')] if can_manage else []
+        return Response({'members': members, 'removed': removed})
+
+    @action(detail=True, methods=['post'], url_path='change-membership')
+    def change_membership(self, request, pk=None):
+        project = self.get_object()
+        member_id = serializers.IntegerField(min_value=1, max_value=9223372036854775807).run_validation(request.data.get('member_id'))
+        decision = serializers.ChoiceField(choices=['remove', 'restore']).run_validation(request.data.get('decision'))
+        operation = remove_project_member if decision == 'remove' else restore_project_member
+        try:
+            operation(request.user, project.pk, member_id)
+        except PermissionError as error:
+            raise PermissionDenied(str(error))
+        return Response({'detail': 'Project membership updated.'})
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated, HasSubscriptionFeature('has_analytics')])
     def analytics(self, request, pk=None):
