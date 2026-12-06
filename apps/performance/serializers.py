@@ -4,6 +4,7 @@ from .models import (
     PerformanceReview, PerformanceScore, Responsibility, PerformanceAuditLog
 )
 from apps.accounts.serializers import UserSerializer
+from .permissions import PerformancePermissions
 
 class KPIThresholdSerializer(serializers.ModelSerializer):
     class Meta:
@@ -33,7 +34,10 @@ class KPIAssignmentSerializer(serializers.ModelSerializer):
 
 class PerformanceScoreSerializer(serializers.ModelSerializer):
     metric_name = serializers.ReadOnlyField(source='metric.name')
-    effective_score = serializers.ReadOnlyField(source='get_effective_score')
+    effective_score = serializers.SerializerMethodField()
+
+    def get_effective_score(self, score):
+        return str(score.get_effective_score())
 
     class Meta:
         model = PerformanceScore
@@ -46,25 +50,38 @@ class PerformanceReviewSerializer(serializers.ModelSerializer):
     user_details = UserSerializer(source='user', read_only=True)
     reviewer_details = UserSerializer(source='reviewer', read_only=True)
     scores = PerformanceScoreSerializer(many=True, read_only=True)
+    can_finalize = serializers.SerializerMethodField()
+
+    def get_can_finalize(self, review):
+        request = self.context.get('request')
+        return bool(request and PerformancePermissions.can_finalize_review(request.user, review))
 
     class Meta:
         model = PerformanceReview
         fields = [
             'id', 'user', 'user_details', 'reviewer', 'reviewer_details', 
             'organization', 'review_period_start', 'review_period_end', 
-            'final_score', 'status', 'comments', 'scores', 'created_at', 'finalized_at'
+            'final_score', 'status', 'comments', 'scores', 'created_at', 'finalized_at', 'can_finalize'
         ]
 
 class ResponsibilitySerializer(serializers.ModelSerializer):
     user_details = UserSerializer(source='user', read_only=True)
     assigned_by_details = UserSerializer(source='assigned_by', read_only=True)
+    can_complete = serializers.SerializerMethodField()
+
+    def get_can_complete(self, item):
+        request = self.context.get('request')
+        if not request or item.status == Responsibility.Status.COMPLETED:
+            return False
+        user = request.user
+        return item.user_id == user.pk or PerformancePermissions.can_assign_kpi(user, item.user)
 
     class Meta:
         model = Responsibility
         fields = [
             'id', 'organization', 'user', 'user_details', 'assigned_by', 
             'assigned_by_details', 'title', 'description', 'deadline', 
-            'status', 'completed_at', 'created_at'
+            'status', 'completed_at', 'created_at', 'can_complete'
         ]
 
 class PerformanceAuditLogSerializer(serializers.ModelSerializer):
