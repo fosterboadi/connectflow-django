@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.contrib.auth.models import AbstractUser
 from django.utils.translation import gettext_lazy as _
 import uuid
@@ -262,7 +262,7 @@ class Notification(models.Model):
     @classmethod
     def notify(cls, recipient, title, content, notification_type='SYSTEM', sender=None, link=None):
         """Create a notification record in the database."""
-        return cls.objects.create(
+        notice = cls.objects.create(
             recipient=recipient,
             sender=sender,
             title=title,
@@ -270,3 +270,16 @@ class Notification(models.Model):
             notification_type=notification_type,
             link=link
         )
+        from .push import deliver_activity_push
+
+        transaction.on_commit(lambda: deliver_activity_push(notice.pk), robust=True)
+        return notice
+
+
+class PushDevice(models.Model):
+    """An Expo push registration currently bound to an account."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='push_devices')
+    token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(max_length=8, choices=[('android', 'Android'), ('ios', 'iOS')])
+    updated_at = models.DateTimeField(auto_now=True)

@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.authtoken.models import Token
 from django.contrib.auth import authenticate
 from django.utils import timezone
-from .models import User, Notification
+from .models import User, Notification, PushDevice
 from .serializers import UserSerializer, NotificationSerializer
 
 @api_view(['POST'])
@@ -152,6 +152,17 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Updat
         results.extend({'kind': 'project', 'id': str(project.pk), 'title': project.name,
                         'subtitle': project.description} for project in projects)
         return Response({'results': results})
+
+    @action(detail=False, methods=['put', 'delete'], url_path='push-device')
+    def push_device(self, request):
+        field = serializers.RegexField(r'^(?:ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]+\]$', max_length=255)
+        token = field.run_validation(request.data.get('token'))
+        if request.method == 'DELETE':
+            PushDevice.objects.filter(token=token, user=request.user).delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        platform = serializers.ChoiceField(choices=['android', 'ios']).run_validation(request.data.get('platform'))
+        PushDevice.objects.update_or_create(token=token, defaults={'user': request.user, 'platform': platform})
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['get'], url_path='directory')
     def directory(self, request):
