@@ -48,3 +48,20 @@ class MobileFormTests(APITestCase):
         items = result.data['results'] if isinstance(result.data, dict) else result.data
         self.assertEqual(items[0]['respondent_name'], 'Anonymous')
         self.assertIsNone(items[0]['user_details'])
+
+    def test_only_owner_adds_fields_and_reorders_them(self):
+        create = reverse('form-field-list')
+        payload = {'form': self.form.pk, 'label': 'Notes', 'field_type': 'SHORT_TEXT'}
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.client.post(create, payload).status_code, 403)
+        self.client.force_authenticate(self.owner)
+        created = self.client.post(create, payload)
+        self.assertEqual(created.status_code, 201, created.data)
+        created_id = created.data['id']
+        invalid = self.client.patch(reverse('form-field-detail', args=[created_id]), {'show_if_field': created_id})
+        self.assertEqual(invalid.status_code, 400)
+        order = reverse('form-field-order', args=[self.form.pk])
+        self.assertEqual(self.client.put(order, {'field_ids': [created_id]}, format='json').status_code, 400)
+        ordered = self.client.put(order, {'field_ids': [created_id, str(self.choice.pk), str(self.email.pk)]}, format='json')
+        self.assertEqual(ordered.status_code, 200, ordered.data)
+        self.assertEqual([item['id'] for item in ordered.data['fields']], [created_id, str(self.choice.pk), str(self.email.pk)])
