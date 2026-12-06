@@ -304,35 +304,38 @@ class MessageViewSet(viewsets.ModelViewSet):
         return Response({'status': status, 'is_starred': status == 'starred'})
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def forward(self, request, pk=None):
         message = self.get_object()
-        target_channel_id = request.data.get('target_channel_id')
-        if not target_channel_id:
-            return Response({'error': 'Target channel ID required'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        try:
-            target_channel = Channel.objects.get(id=target_channel_id, members=request.user)
-        except (Channel.DoesNotExist, ValueError):
-            return Response({'error': 'Target channel not found or access denied'}, status=status.HTTP_404_NOT_FOUND)
-        
-        new_message = Message.objects.create(
-            channel=target_channel,
-            sender=request.user,
-            content=message.content,
-            forwarded_from=message
-        )
-        
-        if message.voice_message:
-            new_message.voice_message = message.voice_message
-            new_message.voice_duration = message.voice_duration
-            new_message.save()
-            
-        for att in message.attachments.all():
-            Attachment.objects.create(message=new_message, file=att.file)
+        if not message.channel.can_user_view(request.user):
+            raise PermissionDenied('You cannot access the source message.')
+        target_id = serializers.UUIDField().run_validation(request.data.get('target_channel_id'))
+        target = ChannelViewSet.get_queryset_for_user(request.user).filter(pk=target_id).first()
+        if target is None or not target.can_user_view(request.user):
+            return Response({'detail': 'Target channel not found or access denied.'}, status=status.HTTP_404_NOT_FOUND)
+        self._require_post_access(target)
 
-        self._broadcast(new_message, 'chat_message')
-
-        return Response(MessageSerializer(new_message).data, status=status.HTTP_201_CREATED)
+        values = {
+            'forwarded_from': message, 'content': message.content, 'message_type': message.message_type,
+            'voice_message': message.voice_message, 'voice_duration': message.voice_duration,
+        }
+        if 'client_message_id' in request.data:
+            client_message_id = serializers.UUIDField().run_validation(request.data['client_message_id'])
+            forwarded, created = Message.all_objects.get_or_create(
+                channel=target, sender=request.user, client_message_id=client_message_id, defaults=values,
+            )
+            if forwarded.forwarded_from_id != message.pk:
+                return Response({'detail': 'The request key is already in use.'}, status=status.HTTP_409_CONFLICT)
+            if forwarded.is_deleted:
+                return Response({'detail': 'The forwarded message was deleted.'}, status=status.HTTP_410_GONE)
+        else:
+            forwarded = Message.objects.create(channel=target, sender=request.user, **values)
+            created = True
+        if created:
+            for attachment in message.attachments.all():
+                Attachment.objects.create(message=forwarded, file=attachment.file)
+            self._broadcast_created_message(forwarded)
+        return Response(self.get_serializer(forwarded).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])
     def reply(self, request, pk=None):
