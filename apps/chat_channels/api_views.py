@@ -20,6 +20,7 @@ from channels.layers import get_channel_layer
 from django.db import transaction
 from django.db.models import Count, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce, JSONObject
+from django.utils import timezone
 
 class ChannelViewSet(viewsets.ModelViewSet):
     serializer_class = ChannelSerializer
@@ -222,11 +223,26 @@ class MessageViewSet(viewsets.ModelViewSet):
 
         transaction.on_commit(deliver, using=message._state.db, robust=True)
 
+    def perform_update(self, serializer):
+        message = serializer.instance
+        if message.sender_id != self.request.user.pk or not message.channel.can_user_view(self.request.user):
+            raise PermissionDenied('Only the message author can edit this message.')
+        if message.message_type in (Message.MessageType.VOICE, Message.MessageType.SYSTEM):
+            raise serializers.ValidationError({'content': 'This message type cannot be edited.'})
+        if set(serializer.validated_data) != {'content'} or not serializer.validated_data['content'].strip():
+            raise serializers.ValidationError({'content': 'Provide updated message text only.'})
+        updated = serializer.save(
+            is_edited=True, last_edited_at=timezone.now(), edited_by=self.request.user,
+        )
+        transaction.on_commit(lambda: self._broadcast(updated, 'message_update'), robust=True)
+
     def perform_destroy(self, instance):
         if instance.sender != self.request.user and not self.request.user.is_admin:
             raise PermissionDenied("Only the message author can delete this message.")
+        if not instance.channel.can_user_view(self.request.user):
+            raise PermissionDenied('You cannot access this channel.')
         instance.soft_delete(user=self.request.user)
-        self._broadcast(instance, 'message_deleted')
+        transaction.on_commit(lambda: self._broadcast(instance, 'message_deleted'), robust=True)
 
     @action(detail=True, methods=['post'])
     def pin(self, request, pk=None):
@@ -492,6 +508,8 @@ class MessageViewSet(viewsets.ModelViewSet):
                 'is_starred': s_data['is_starred'],
                 'parent_details': s_data['parent_details']
             })
+        elif event_type == 'message_update':
+            data['message'] = message.content
         elif event_type in ['message_pinned', 'message_unpinned']:
             data['is_pinned'] = message.is_pinned
         elif event_type == 'message_deleted':
