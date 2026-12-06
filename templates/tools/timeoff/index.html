@@ -57,7 +57,7 @@
                         <td class="px-5 py-4 text-sm text-gray-600">{{ req.leave_type.name }}</td>
                         <td class="px-5 py-4 text-sm text-gray-600">{{ req.start_date|date:"M d" }}–{{ req.end_date|date:"M d, Y" }}</td>
                         <td class="px-5 py-4 text-sm text-gray-600">{{ req.total_days|floatformat:1 }}</td>
-                        <td class="px-5 py-4 text-right whitespace-nowrap"><a href="{% url 'tools:timeoff:approve' req.pk 'approve' %}" class="mr-3 text-sm font-semibold text-green-700">Approve</a><a href="{% url 'tools:timeoff:approve' req.pk 'reject' %}" class="text-sm font-semibold text-red-700">Decline</a></td>
+                        <td class="px-5 py-4 text-right whitespace-nowrap"><form method="post" action="{% url 'tools:timeoff:approve' req.pk 'approve' %}" class="inline">{% csrf_token %}<button class="mr-3 text-sm font-semibold text-green-700">Approve</button></form><form method="post" action="{% url 'tools:timeoff:approve' req.pk 'reject' %}" class="inline">{% csrf_token %}<button class="text-sm font-semibold text-red-700">Decline</button></form></td>
                     </tr>
                     {% endfor %}
                 </tbody>
