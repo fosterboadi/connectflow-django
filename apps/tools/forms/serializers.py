@@ -12,12 +12,33 @@ class FormFieldSerializer(serializers.ModelSerializer):
         ]
 
     def validate_form(self, form):
+        if self.instance and form.pk != self.instance.form_id:
+            raise serializers.ValidationError('A field cannot be moved to another form.')
         request = self.context.get('request')
         if request and form.organization_id != request.user.organization_id:
             raise serializers.ValidationError(
                 'You cannot add a field to a form from another organization.'
             )
         return form
+
+    def validate(self, attrs):
+        current = self.instance
+        form = attrs.get('form', current.form if current else None)
+        parent = attrs.get('show_if_field', current.show_if_field if current else None)
+        visited = {current.pk} if current else set()
+        while parent is not None:
+            if not form or parent.form_id != form.pk or parent.pk in visited:
+                raise serializers.ValidationError({'show_if_field': 'Choose a field from this form without creating a cycle.'})
+            visited.add(parent.pk)
+            parent = parent.show_if_field
+
+        kind = attrs.get('field_type', current.field_type if current else None)
+        options = attrs.get('options', current.options if current else [])
+        if kind in (FormField.FieldType.DROPDOWN, FormField.FieldType.CHECKBOXES, FormField.FieldType.MULTIPLE_CHOICE):
+            if not isinstance(options, list) or not options or any(not isinstance(option, str) or not option.strip() for option in options):
+                raise serializers.ValidationError({'options': 'Provide at least one nonempty text choice.'})
+        return attrs
+
 
 class FormSerializer(serializers.ModelSerializer):
     fields = FormFieldSerializer(many=True, read_only=True)

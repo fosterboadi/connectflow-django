@@ -1,8 +1,8 @@
 from django.db import transaction
 from django.db.models import Q
-from rest_framework import viewsets, permissions, filters, status
+from rest_framework import viewsets, permissions, filters, serializers, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from .models import Form, FormField, FormResponse
 from .submission import validate_response_fields
@@ -47,7 +47,25 @@ class FormViewSet(viewsets.ModelViewSet):
         records = FormResponseSerializer(page if page is not None else responses, many=True)
         return self.get_paginated_response(records.data) if page is not None else Response(records.data)
 
+    @action(detail=True, methods=['put'], url_path='field-order', url_name='field-order')
+    @transaction.atomic
+    def reorder(self, request, pk=None):
+        form = self.get_object()
+        if form.created_by_id != request.user.pk and not request.user.is_superuser:
+            raise PermissionDenied('Only the form creator can reorder fields.')
+        form = Form.objects.select_for_update().get(pk=form.pk)
+        field_ids = serializers.ListField(child=serializers.UUIDField()).run_validation(request.data.get('field_ids'))
+        fields = {field.pk: field for field in form.fields.all()}
+        if len(field_ids) != len(fields) or set(field_ids) != fields.keys():
+            raise ValidationError({'field_ids': 'Include every field from this form exactly once.'})
+        for order, field_id in enumerate(field_ids):
+            fields[field_id].order = order
+        FormField.objects.bulk_update(fields.values(), ['order'])
+        return Response(self.get_serializer(form).data)
+
     def perform_create(self, serializer):
+        if not self.request.user.organization_id:
+            raise PermissionDenied('Join a workspace before creating a form.')
         serializer.save(
             created_by=self.request.user,
             organization=self.request.user.organization
@@ -71,22 +89,27 @@ class FormFieldViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return self.queryset.filter(form__organization=self.request.user.organization)
 
+    @transaction.atomic
     def perform_create(self, serializer):
-        form = serializer.validated_data['form']
+        from django.db.models import Max
+
+        form = Form.objects.select_for_update().get(pk=serializer.validated_data['form'].pk)
         if form.organization_id != self.request.user.organization_id:
             raise PermissionDenied('This form is outside your organization.')
-        serializer.save()
+        self._check_form_owner(form)
+        max_order = form.fields.aggregate(max_order=Max('order'))['max_order']
+        serializer.save(order=0 if max_order is None else max_order + 1)
 
-    def _check_form_owner(self, instance):
-        if instance.form.created_by_id != self.request.user.id and not self.request.user.is_superuser:
+    def _check_form_owner(self, form):
+        if form.created_by_id != self.request.user.id and not self.request.user.is_superuser:
             raise PermissionDenied('Only the form creator can manage its fields.')
 
     def perform_update(self, serializer):
-        self._check_form_owner(serializer.instance)
+        self._check_form_owner(serializer.instance.form)
         serializer.save()
 
     def perform_destroy(self, instance):
-        self._check_form_owner(instance)
+        self._check_form_owner(instance.form)
         instance.delete()
 
 class FormResponseViewSet(viewsets.ModelViewSet):
