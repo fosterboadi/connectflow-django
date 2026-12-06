@@ -295,7 +295,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         await self.send(text_data=json.dumps({
             'type': 'reaction_update',
             'message_id': event['message_id'],
-            'reactions': event['reactions']
+            'reactions': event['reactions'],
+            'reaction_records': event.get('reaction_records')
         }))
 
     async def message_pinned(self, event):

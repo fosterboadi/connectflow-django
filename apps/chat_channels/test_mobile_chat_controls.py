@@ -92,3 +92,35 @@ class MobileChatControlTests(APITestCase):
         self.assertEqual(deleted.status_code, 204)
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertTrue(Message.all_objects.get(pk=message.pk).is_deleted)
+
+    def test_reactions_are_idempotent_and_limited_to_visible_messages(self):
+        response = self.client.post(reverse('channel-direct'), {'recipient_id': self.recipient.pk})
+        message = Message.objects.create(
+            channel_id=response.data['id'], sender=self.sender, content='Hello',
+        )
+        url = reverse('message-reaction', args=[message.pk])
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.put(url, {'emoji': '👍', 'active': True}).status_code, 404)
+        self.client.force_authenticate(self.recipient)
+        self.assertEqual(self.client.put(url, {'emoji': 'invalid', 'active': True}).status_code, 400)
+        for _ in range(2):
+            response = self.client.put(url, {'emoji': '👍', 'active': True})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual([record['user'] for record in response.data['reactions']], [self.recipient.pk])
+        for _ in range(2):
+            response = self.client.put(url, {'emoji': '👍', 'active': False})
+            self.assertEqual(response.data['reactions'], [])
+
+    def test_pin_desired_state_can_be_retried(self):
+        response = self.client.post(reverse('channel-direct'), {'recipient_id': self.recipient.pk})
+        message = Message.objects.create(
+            channel_id=response.data['id'], sender=self.sender, content='Keep this',
+        )
+        url = reverse('message-pin', args=[message.pk])
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.put(url, {'is_pinned': True}).status_code, 404)
+        self.client.force_authenticate(self.recipient)
+        for expected in (True, True, False, False):
+            response = self.client.put(url, {'is_pinned': expected})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data['is_pinned'], expected)

@@ -247,15 +247,48 @@ class MessageViewSet(viewsets.ModelViewSet):
         instance.soft_delete(user=self.request.user)
         transaction.on_commit(lambda: self._broadcast(instance, 'message_deleted'), robust=True)
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['put'], url_path='reaction')
+    @transaction.atomic
+    def reaction(self, request, pk=None):
+        message = self.get_object()
+        if not message.channel.can_user_view(request.user):
+            raise PermissionDenied('You cannot access this channel.')
+        message = Message.objects.select_for_update().get(pk=message.pk)
+        emoji = serializers.ChoiceField(choices=['👍', '❤️', '😂', '🎉', '👀', '🙏']).run_validation(
+            request.data.get('emoji')
+        )
+        active = serializers.BooleanField().run_validation(request.data.get('active'))
+        reactions = MessageReaction.objects.filter(message=message, user=request.user, emoji=emoji)
+        if active:
+            reactions.get_or_create(message=message, user=request.user, emoji=emoji)
+        else:
+            reactions.delete()
+
+        records = MessageReactionSerializer(message.reactions.select_related('user').order_by('id'), many=True).data
+        layer = get_channel_layer()
+        event = {
+            'type': 'message_reaction_update', 'message_id': str(message.pk),
+            'reactions': message.reaction_summary, 'reaction_records': records,
+        }
+        if layer:
+            transaction.on_commit(lambda: async_to_sync(layer.group_send)(f'chat_{message.channel_id}', event), robust=True)
+        return Response({'reactions': records})
+
+    @action(detail=True, methods=['post', 'put'])
+    @transaction.atomic
     def pin(self, request, pk=None):
         message = self.get_object()
-        message.is_pinned = not message.is_pinned
-        message.save()
-        
-        self._broadcast(message, 'message_pinned' if message.is_pinned else 'message_unpinned')
-        
-        return Response({'status': 'pinned' if message.is_pinned else 'unpinned', 'is_pinned': message.is_pinned})
+        if not message.channel.can_user_view(request.user):
+            raise PermissionDenied('You cannot access this channel.')
+        self._require_post_access(message.channel)
+        message = Message.objects.select_for_update().get(pk=message.pk)
+        desired = serializers.BooleanField().run_validation(request.data.get('is_pinned')) if request.method == 'PUT' else not message.is_pinned
+        if message.is_pinned != desired:
+            message.is_pinned = desired
+            message.save(update_fields=['is_pinned'])
+            event = 'message_pinned' if desired else 'message_unpinned'
+            transaction.on_commit(lambda: self._broadcast(message, event), robust=True)
+        return Response({'status': 'pinned' if desired else 'unpinned', 'is_pinned': desired})
 
     @action(detail=True, methods=['post'])
     def star(self, request, pk=None):
