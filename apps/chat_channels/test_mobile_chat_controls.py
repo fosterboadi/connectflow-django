@@ -4,7 +4,7 @@ from rest_framework.test import APITestCase
 
 from apps.accounts.models import Notification, User
 from apps.organizations.models import Organization
-from .models import Channel
+from .models import Channel, Message
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -68,3 +68,27 @@ class MobileChatControlTests(APITestCase):
             })
         self.assertEqual(response.status_code, 201)
         self.assertEqual(Notification.objects.filter(recipient=self.recipient, notification_type='MESSAGE').count(), 1)
+
+    def test_only_author_can_edit_text_and_deletion_is_soft(self):
+        response = self.client.post(reverse('channel-direct'), {'recipient_id': self.recipient.pk})
+        message = Message.objects.create(
+            channel_id=response.data['id'], sender=self.sender, content='Original',
+        )
+        url = reverse('message-detail', args=[message.pk])
+        self.client.force_authenticate(self.recipient)
+        self.assertEqual(self.client.patch(url, {'content': 'Unauthorized'}).status_code, 403)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+        self.client.force_authenticate(self.sender)
+        self.assertEqual(self.client.patch(url, {'content': ' '}).status_code, 400)
+        with self.captureOnCommitCallbacks(execute=True):
+            updated = self.client.patch(url, {'content': 'Updated'})
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertTrue(updated.data['is_edited'])
+        message.refresh_from_db()
+        self.assertEqual(message.content, 'Updated')
+        self.assertEqual(message.edited_by_id, self.sender.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            deleted = self.client.delete(url)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertTrue(Message.all_objects.get(pk=message.pk).is_deleted)
