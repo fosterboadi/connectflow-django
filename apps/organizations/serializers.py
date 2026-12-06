@@ -101,21 +101,34 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
         _validate_project_access(self, project)
         return project
 
+def can_remove_project_file(user, project_file):
+    return (
+        user.is_admin or user.is_manager
+        or user.pk in (project_file.uploader_id, project_file.project.created_by_id)
+    )
+
+
 class ProjectFileSerializer(serializers.ModelSerializer):
+    file = serializers.FileField(write_only=True)
+    can_remove = serializers.SerializerMethodField()
     uploader_details = UserSerializer(source='uploader', read_only=True)
     file_url = serializers.SerializerMethodField()
 
     class Meta:
         model = ProjectFile
-        fields = ['id', 'project', 'uploader', 'uploader_details', 'file', 'file_url', 'name', 'description', 'created_at']
+        fields = ['id', 'project', 'uploader', 'uploader_details', 'file', 'file_url', 'name', 'description', 'created_at', 'can_remove']
         read_only_fields = ['uploader']
+
+    def get_can_remove(self, project_file):
+        user = _request_user(self)
+        return bool(user and can_remove_project_file(user, project_file))
 
     def validate_project(self, project):
         _validate_project_access(self, project)
         return project
 
     def get_file_url(self, obj):
-        return obj.file.url if obj.file else None
+        return obj.file.build_url(secure=True) if obj.file else None
 
 def can_manage_project_meeting(user, meeting):
     return (

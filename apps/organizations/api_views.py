@@ -17,7 +17,7 @@ from .models import (
 )
 from .serializers import (
     OrganizationSerializer, DepartmentSerializer, TeamSerializer, SharedProjectSerializer,
-    ProjectTaskSerializer, can_edit_project_task, ProjectMilestoneSerializer, ProjectFileSerializer,
+    ProjectTaskSerializer, can_edit_project_task, ProjectMilestoneSerializer, ProjectFileSerializer, can_remove_project_file,
     ProjectMeetingSerializer, can_manage_project_meeting, ProjectRiskRegisterSerializer, SubscriptionPlanSerializer,
     SubscriptionTransactionSerializer, AuditTrailSerializer, ControlTestSerializer,
     ComplianceRequirementSerializer, ComplianceEvidenceSerializer
@@ -219,11 +219,33 @@ class ProjectFileViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectFileSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-    def get_queryset(self):
-        return ProjectFile.objects.filter(project__members=self.request.user)
+    http_method_names = ['get', 'post', 'delete', 'head', 'options']
 
+    def get_queryset(self):
+        files = ProjectFile.objects.filter(project__members=self.request.user).select_related('project', 'uploader')
+        project = self.request.query_params.get('project') if self.action == 'list' else None
+        if project is not None:
+            try:
+                files = files.filter(project_id=UUID(project))
+            except ValueError:
+                raise ValidationError({'project': 'Select a valid project.'})
+        return files
+
+    @transaction.atomic
     def perform_create(self, serializer):
+        project = serializer.validated_data['project']
+        organization = Organization.objects.select_for_update().get(pk=project.host_organization_id)
+        limit = organization.get_plan().max_storage_mb
+        file_size_mb = serializer.validated_data['file'].size / (1024 * 1024)
+        if limit >= 0 and organization.get_storage_usage() + file_size_mb > limit:
+            raise ValidationError({'file': 'This upload exceeds the organization’s available storage.'})
         serializer.save(uploader=self.request.user)
+
+    def perform_destroy(self, instance):
+        if not can_remove_project_file(self.request.user, instance):
+            raise PermissionDenied('You do not have permission to remove this file.')
+        instance.delete()
+
 
 class ProjectMeetingViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectMeetingSerializer
