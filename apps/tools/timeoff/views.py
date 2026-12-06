@@ -2,6 +2,9 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.utils import timezone
+from django.db import transaction
+from django.views.decorators.http import require_POST
+from .services import can_review_leave, review_leave
 from .models import LeaveType, LeaveRequest, LeaveBalance
 from .forms import LeaveRequestForm, LeaveTypeForm
 from decimal import Decimal
@@ -65,9 +68,10 @@ def leave_request_create(request):
 
 
 @login_required
+@transaction.atomic
 def leave_request_edit(request, pk):
     """Edit a user's pending leave request."""
-    leave_request = get_object_or_404(LeaveRequest, pk=pk, user=request.user)
+    leave_request = get_object_or_404(LeaveRequest.objects.select_for_update(), pk=pk, user=request.user)
     if leave_request.status != LeaveRequest.Status.PENDING:
         messages.error(request, "Only pending leave requests can be edited.")
         return redirect('tools:timeoff:index')
@@ -113,9 +117,10 @@ def leave_request_edit(request, pk):
 
 
 @login_required
+@transaction.atomic
 def leave_request_cancel(request, pk):
     """Withdraw a user's pending leave request."""
-    leave_request = get_object_or_404(LeaveRequest, pk=pk, user=request.user)
+    leave_request = get_object_or_404(LeaveRequest.objects.select_for_update(), pk=pk, user=request.user)
     if request.method == 'POST' and leave_request.status == LeaveRequest.Status.PENDING:
         leave_request.status = LeaveRequest.Status.CANCELLED
         leave_request.save(update_fields=['status', 'updated_at'])
@@ -123,37 +128,18 @@ def leave_request_cancel(request, pk):
     return redirect('tools:timeoff:index')
 
 @login_required
+@require_POST
 def leave_approve(request, pk, action):
-    """Approve or reject a leave request"""
-    if not (request.user.is_admin or request.user.role in ['SUPER_ADMIN', 'TEAM_MANAGER']):
+    if not can_review_leave(request.user):
         messages.error(request, "Permission denied.")
         return redirect('tools:timeoff:index')
-        
-    leave_request = get_object_or_404(LeaveRequest, pk=pk, leave_type__organization=request.user.organization)
-    
-    if action == 'approve' and leave_request.status == LeaveRequest.Status.PENDING:
-        leave_request.status = LeaveRequest.Status.APPROVED
-        leave_request.approved_by = request.user
-        
-        # Deduct from balance
-        if leave_request.leave_type.counts_as_leave:
-            balance, _ = LeaveBalance.objects.get_or_create(
-                user=leave_request.user,
-                leave_type=leave_request.leave_type,
-                year=leave_request.start_date.year
-            )
-            balance.used += leave_request.total_days
-            balance.save()
-            
-        messages.success(request, f"Leave for {leave_request.user.get_full_name()} approved.")
-    elif action == 'reject' and leave_request.status == LeaveRequest.Status.PENDING:
-        leave_request.status = LeaveRequest.Status.REJECTED
-        leave_request.approved_by = request.user
-        messages.warning(request, f"Leave for {leave_request.user.get_full_name()} rejected.")
-        
-    elif leave_request.status != LeaveRequest.Status.PENDING:
-        messages.info(request, "This leave request has already been processed.")
+    leave = get_object_or_404(LeaveRequest, pk=pk, leave_type__organization=request.user.organization)
+    if leave.user_id == request.user.pk or action not in ('approve', 'reject'):
+        messages.error(request, "This decision is unavailable.")
         return redirect('tools:timeoff:index')
-
-    leave_request.save()
+    _, changed = review_leave(leave.pk, request.user, action)
+    if changed:
+        messages.success(request, "Leave decision recorded.")
+    else:
+        messages.info(request, "This leave request has already been processed.")
     return redirect('tools:timeoff:index')
