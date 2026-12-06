@@ -127,6 +127,14 @@ class SharedProjectViewSet(viewsets.ModelViewSet):
             )
         instance.delete()
 
+    @action(detail=True, methods=['get'], url_path='members')
+    def members(self, request, pk=None):
+        project = self.get_object()
+        return Response([
+            {'id': member.pk, 'username': member.username, 'full_name': member.get_full_name()}
+            for member in project.members.filter(is_active=True).order_by('first_name', 'last_name', 'username')
+        ])
+
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated, HasSubscriptionFeature('has_analytics')])
     def analytics(self, request, pk=None):
         project = self.get_object()
