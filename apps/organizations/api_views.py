@@ -1,8 +1,11 @@
 from uuid import UUID
 
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from django.db import transaction
+from django.urls import reverse
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from apps.accounts.models import User
+from apps.accounts.models import Notification, User
 from rest_framework import viewsets, permissions, filters, serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -15,7 +18,7 @@ from .models import (
 from .serializers import (
     OrganizationSerializer, DepartmentSerializer, TeamSerializer, SharedProjectSerializer,
     ProjectTaskSerializer, can_edit_project_task, ProjectMilestoneSerializer, ProjectFileSerializer,
-    ProjectMeetingSerializer, ProjectRiskRegisterSerializer, SubscriptionPlanSerializer,
+    ProjectMeetingSerializer, can_manage_project_meeting, ProjectRiskRegisterSerializer, SubscriptionPlanSerializer,
     SubscriptionTransactionSerializer, AuditTrailSerializer, ControlTestSerializer,
     ComplianceRequirementSerializer, ComplianceEvidenceSerializer
 )
@@ -197,10 +200,49 @@ class ProjectMeetingViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return ProjectMeeting.objects.filter(project__members=self.request.user)
+        meetings = ProjectMeeting.objects.filter(project__members=self.request.user).select_related('project', 'organizer')
+        project = self.request.query_params.get('project') if self.action == 'list' else None
+        if project is not None:
+            try:
+                meetings = meetings.filter(project_id=UUID(project))
+            except ValueError:
+                raise ValidationError({'project': 'Select a valid project.'})
+        return meetings
 
     def perform_create(self, serializer):
-        serializer.save(organizer=self.request.user)
+        self._notify_members(serializer.save(organizer=self.request.user), 'Meeting scheduled')
+
+    def perform_update(self, serializer):
+        if not can_manage_project_meeting(self.request.user, serializer.instance):
+            raise PermissionDenied('You do not have permission to edit this meeting.')
+        self._notify_members(serializer.save(), 'Meeting updated')
+
+    def perform_destroy(self, instance):
+        if not can_manage_project_meeting(self.request.user, instance):
+            raise PermissionDenied('You do not have permission to delete this meeting.')
+        instance.delete()
+
+    def _notify_members(self, meeting, action_label):
+        sender = self.request.user
+        link = reverse('organizations:project_meetings', kwargs={'pk': meeting.project_id})
+
+        def deliver():
+            layer = get_channel_layer()
+            for member in meeting.project.members.filter(is_active=True).exclude(pk=sender.pk):
+                notice = Notification.notify(
+                    recipient=member, sender=sender, notification_type='PROJECT',
+                    title=f'{action_label}: {meeting.title}',
+                    content=f'{action_label} in {meeting.project.name}.', link=link,
+                )
+                if layer:
+                    async_to_sync(layer.group_send)(f'notifications_{member.pk}', {
+                        'type': 'send_notification', 'id': str(notice.pk),
+                        'title': notice.title, 'content': notice.content,
+                        'notification_type': notice.notification_type, 'link': link,
+                    })
+
+        transaction.on_commit(deliver, robust=True)
+
 
 class ProjectRiskRegisterViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectRiskRegisterSerializer
