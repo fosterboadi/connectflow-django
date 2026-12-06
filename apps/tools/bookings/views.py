@@ -2,6 +2,8 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.utils import timezone
+from django.db import transaction
+from .services import can_review_booking, has_booking_conflict
 from django.views.decorators.http import require_POST
 from .models import Resource, Booking
 from .forms import ResourceForm, BookingForm
@@ -86,9 +88,10 @@ def resource_delete(request, pk):
     return redirect('tools:bookings:index')
 
 @login_required
+@transaction.atomic
 def booking_create(request, resource_id):
     """Create a new booking for a specific resource"""
-    resource = get_object_or_404(Resource, id=resource_id, organization=request.user.organization)
+    resource = get_object_or_404(Resource.objects.select_for_update(), id=resource_id, organization=request.user.organization, is_active=True)
     
     if request.method == 'POST':
         form = BookingForm(request.POST)
@@ -103,11 +106,14 @@ def booking_create(request, resource_id):
             else:
                 booking.status = Booking.Status.PENDING
                 
-            booking.save()
-            
-            msg = "Booking submitted and awaiting approval." if resource.requires_approval else "Booking confirmed!"
-            messages.success(request, msg)
-            return redirect('tools:bookings:index')
+            if has_booking_conflict(booking):
+                form.add_error('start_time', 'This resource is already booked during that time.')
+            else:
+                booking.save()
+                msg = "Booking submitted and awaiting approval." if resource.requires_approval else "Booking confirmed!"
+                messages.success(request, msg)
+                return redirect('tools:bookings:index')
+
     else:
         form = BookingForm()
         
@@ -119,18 +125,23 @@ def booking_create(request, resource_id):
 
 
 @login_required
+@transaction.atomic
 def booking_edit(request, pk):
     """Edit a user's pending booking."""
-    booking = get_object_or_404(Booking, pk=pk, user=request.user)
+    booking = get_object_or_404(Booking.objects.select_for_update(), pk=pk, user=request.user)
     if booking.status != Booking.Status.PENDING:
         messages.error(request, "Only pending bookings can be edited.")
         return redirect('tools:bookings:index')
 
     form = BookingForm(request.POST or None, instance=booking)
     if request.method == 'POST' and form.is_valid():
-        form.save()
-        messages.success(request, "Booking updated successfully.")
-        return redirect('tools:bookings:index')
+        Resource.objects.select_for_update().get(pk=booking.resource_id)
+        if has_booking_conflict(booking):
+            form.add_error('start_time', 'This resource is already booked during that time.')
+        else:
+            form.save()
+            messages.success(request, "Booking updated successfully.")
+            return redirect('tools:bookings:index')
 
     return render(request, 'tools/bookings/booking_form.html', {
         'form': form,
@@ -140,9 +151,10 @@ def booking_edit(request, pk):
     })
 
 @login_required
+@transaction.atomic
 def booking_cancel(request, pk):
     """Cancel a booking"""
-    booking = get_object_or_404(Booking, pk=pk, user=request.user)
+    booking = get_object_or_404(Booking.objects.select_for_update(), pk=pk, user=request.user)
     if request.method == 'POST' and booking.status in [Booking.Status.PENDING, Booking.Status.CONFIRMED]:
         booking.status = Booking.Status.CANCELLED
         booking.save()
@@ -151,21 +163,21 @@ def booking_cancel(request, pk):
 
 @login_required
 @require_POST
+@transaction.atomic
 def booking_approve(request, pk, action):
     """Approve or reject a booking (Admin only)"""
-    if not (request.user.is_admin or request.user.role == 'SUPER_ADMIN'):
+    if not can_review_booking(request.user):
         messages.error(request, "Permission denied.")
         return redirect('tools:bookings:index')
-        
-    booking = get_object_or_404(Booking, pk=pk, resource__organization=request.user.organization)
-    
-    if action == 'approve':
-        booking.status = Booking.Status.CONFIRMED
-        booking.approved_by = request.user
-        messages.success(request, f"Booking for {booking.user.get_full_name()} approved.")
-    elif action == 'reject':
-        booking.status = Booking.Status.CANCELLED
-        messages.warning(request, f"Booking for {booking.user.get_full_name()} rejected.")
-        
-    booking.save()
+
+    booking = get_object_or_404(
+        Booking.objects.select_for_update(), pk=pk, resource__organization=request.user.organization,
+    )
+    if booking.user_id == request.user.pk or booking.status != Booking.Status.PENDING or action not in ('approve', 'reject'):
+        messages.error(request, "This booking cannot be reviewed.")
+        return redirect('tools:bookings:index')
+    booking.status = Booking.Status.CONFIRMED if action == 'approve' else Booking.Status.CANCELLED
+    booking.approved_by = request.user
+    booking.save(update_fields=['status', 'approved_by'])
+    messages.success(request, "Booking decision recorded.")
     return redirect('tools:bookings:index')
