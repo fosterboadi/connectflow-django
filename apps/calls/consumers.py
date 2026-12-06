@@ -4,6 +4,8 @@ from channels.db import database_sync_to_async
 from django.contrib.auth import get_user_model
 from apps.chat_channels.models import Call, CallParticipant, Channel
 
+from .socket_ticket import PREFIX, ticket_user_id
+
 User = get_user_model()
 
 
@@ -17,9 +19,13 @@ class CallConsumer(AsyncWebsocketConsumer):
         """Accept WebSocket connection."""
         self.user = self.scope['user']
         self.call_id = self.scope['url_route']['kwargs']['call_id']
-        self.room_group_name = f'call_{self.call_id}'
+        protocol = next((p for p in self.scope.get('subprotocols', []) if p.startswith(PREFIX)), None)
+        if protocol:
+            user_id = ticket_user_id(protocol, self.call_id)
+            self.user = await self.get_ticket_user(user_id) if user_id else None
+        self.mobile_ticket = bool(protocol)
 
-        if not self.user.is_authenticated:
+        if not self.user or not self.user.is_authenticated:
             await self.close()
             return
 
@@ -27,13 +33,14 @@ class CallConsumer(AsyncWebsocketConsumer):
             await self.close()
             return
         
+        self.room_group_name = f'call_{self.call_id}'
         # Join call room group
         await self.channel_layer.group_add(
             self.room_group_name,
             self.channel_name
         )
         
-        await self.accept()
+        await self.accept(subprotocol=protocol)
         
         # Notify others that user joined
         await self.channel_layer.group_send(
@@ -50,6 +57,8 @@ class CallConsumer(AsyncWebsocketConsumer):
     
     async def disconnect(self, close_code):
         """Handle WebSocket disconnect."""
+        if not hasattr(self, 'room_group_name'):
+            return
         # Notify others that user left
         await self.channel_layer.group_send(
             self.room_group_name,
@@ -71,6 +80,11 @@ class CallConsumer(AsyncWebsocketConsumer):
         try:
             data = json.loads(text_data)
         except json.JSONDecodeError:
+            return
+        if not isinstance(data, dict):
+            return
+        if self.mobile_ticket and not await self.check_call_access():
+            await self.close(code=4403)
             return
         message_type = data.get('type')
         
@@ -101,6 +115,7 @@ class CallConsumer(AsyncWebsocketConsumer):
         to_user_id = data.get('to_user_id') or data.get('target_user_id')
         if not await self.is_call_participant(to_user_id):
             return
+        to_user_id = str(to_user_id)
         await self.channel_layer.group_send(
             self.room_group_name,
             {
@@ -118,6 +133,7 @@ class CallConsumer(AsyncWebsocketConsumer):
         to_user_id = data.get('to_user_id') or data.get('target_user_id')
         if not await self.is_call_participant(to_user_id):
             return
+        to_user_id = str(to_user_id)
         await self.channel_layer.group_send(
             self.room_group_name,
             {
@@ -135,6 +151,7 @@ class CallConsumer(AsyncWebsocketConsumer):
         to_user_id = data.get('to_user_id') or data.get('target_user_id')
         if not await self.is_call_participant(to_user_id):
             return
+        to_user_id = str(to_user_id)
         await self.channel_layer.group_send(
             self.room_group_name,
             {
@@ -234,6 +251,8 @@ class CallConsumer(AsyncWebsocketConsumer):
     
     async def handle_end_call(self, data):
         """Handle end call."""
+        if not await self.is_initiator():
+            return
         await self.channel_layer.group_send(
             self.room_group_name,
             {
@@ -264,7 +283,7 @@ class CallConsumer(AsyncWebsocketConsumer):
     
     async def webrtc_offer(self, event):
         """Send WebRTC offer to specific user."""
-        if str(self.user.id) == event['to_user_id']:
+        if str(self.user.id) == event['to_user_id'] and (not self.mobile_ticket or await self.check_call_access()):
             await self.send(text_data=json.dumps({
                 'type': 'webrtc_offer',
                 'offer': event['offer'],
@@ -275,7 +294,7 @@ class CallConsumer(AsyncWebsocketConsumer):
     
     async def webrtc_answer(self, event):
         """Send WebRTC answer to specific user."""
-        if str(self.user.id) == event['to_user_id']:
+        if str(self.user.id) == event['to_user_id'] and (not self.mobile_ticket or await self.check_call_access()):
             await self.send(text_data=json.dumps({
                 'type': 'webrtc_answer',
                 'answer': event['answer'],
@@ -286,7 +305,7 @@ class CallConsumer(AsyncWebsocketConsumer):
     
     async def ice_candidate(self, event):
         """Send ICE candidate to specific user."""
-        if str(self.user.id) == event['to_user_id']:
+        if str(self.user.id) == event['to_user_id'] and (not self.mobile_ticket or await self.check_call_access()):
             await self.send(text_data=json.dumps({
                 'type': 'ice_candidate',
                 'candidate': event['candidate'],
@@ -392,17 +411,33 @@ class CallConsumer(AsyncWebsocketConsumer):
             pass
 
     @database_sync_to_async
+    def get_ticket_user(self, user_id):
+        return User.objects.filter(pk=user_id, is_active=True).first()
+
+    @database_sync_to_async
+    def is_initiator(self):
+        return Call.objects.filter(pk=self.call_id, initiator=self.user).exists()
+
+    @database_sync_to_async
     def check_call_access(self):
         """Ensure only invited/participant users can connect to call signaling."""
         try:
             call = Call.objects.get(pk=self.call_id)
+            if self.mobile_ticket:
+                return (
+                    call.status in (Call.CallStatus.RINGING, Call.CallStatus.ACTIVE)
+                    and (not call.channel_id or call.channel.can_user_view(self.user))
+                    and call.participant_records.filter(user=self.user, status=CallParticipant.ParticipantStatus.JOINED).exists()
+                )
             return call.participants.filter(pk=self.user.pk).exists()
         except Call.DoesNotExist:
             return False
 
     @database_sync_to_async
     def is_call_participant(self, user_id):
-        return bool(user_id) and CallParticipant.objects.filter(
+        if not isinstance(user_id, (str, int)) or not str(user_id).isascii() or not str(user_id).isdigit() or len(str(user_id)) > 18:
+            return False
+        return CallParticipant.objects.filter(
             call_id=self.call_id,
             user_id=user_id,
         ).exists()
