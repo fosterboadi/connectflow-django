@@ -21,7 +21,7 @@ class KPIMetricSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'organization', 'name', 'description', 'metric_type', 
             'weight', 'role', 'team', 'team_name', 'is_active', 
-            'version', 'created_by', 'created_by_details', 'created_at'
+            'version', 'created_by', 'created_by_details', 'created_at', 'threshold'
         ]
 
 class KPIAssignmentSerializer(serializers.ModelSerializer):

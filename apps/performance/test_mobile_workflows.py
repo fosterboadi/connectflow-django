@@ -50,3 +50,25 @@ class MobilePerformanceTests(APITestCase):
         self.assertEqual(result.data['completed_at'], self.client.post(url).data['completed_at'])
         self.item.refresh_from_db()
         self.assertEqual(self.item.completed_by, self.member)
+
+    def test_authoring_assignments_reviews_and_score_override(self):
+        metric_url = reverse('kpi-metric-author')
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.client.post(metric_url, {'name': 'Volume'}, format='json').status_code, 403)
+        self.client.force_authenticate(self.reviewer)
+        metric = self.client.post(metric_url, {'name': 'Volume', 'metric_type': 'NUMERIC'}, format='json')
+        self.assertEqual(metric.status_code, 201, metric.data)
+        assignment = {'user': self.member.pk, 'metric': metric.data['id'], 'review_period': '2026-11'}
+        assignment_url = reverse('kpi-assignment-assign')
+        self.assertEqual(self.client.post(assignment_url, assignment, format='json').status_code, 201)
+        self.assertEqual(self.client.post(assignment_url, assignment, format='json').status_code, 200)
+        review = self.client.post(reverse('performance-review-author'), {
+            'user': self.member.pk, 'review_period_start': '2026-11-01', 'review_period_end': '2026-11-30',
+        }, format='json')
+        self.assertEqual(review.status_code, 201, review.data)
+        self.assertEqual(len(review.data['scores']), 1)
+        override_url = reverse('performance-review-override-score', args=[review.data['id']])
+        override = {'score_id': review.data['scores'][0]['id'], 'score': '75', 'reason': 'Verified against records'}
+        updated = self.client.post(override_url, override, format='json')
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data['scores'][0]['effective_score'], '75.00')
