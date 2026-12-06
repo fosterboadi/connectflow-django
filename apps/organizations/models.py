@@ -828,3 +828,16 @@ class WorkspaceRemoval(models.Model):
         constraints = [
             models.UniqueConstraint(fields=('organization', 'user'), name='unique_workspace_removal'),
         ]
+
+
+class ProjectRemoval(models.Model):
+    """A previously removed member must be restored before using the project code."""
+
+    project = models.ForeignKey(SharedProject, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('project', 'user'), name='unique_project_removal'),
+        ]

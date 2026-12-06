@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
@@ -867,6 +868,7 @@ def shared_project_create(request):
 
 
 @login_required
+@transaction.atomic
 def shared_project_join(request):
     user = request.user
     # Note: Removed the strict is_admin check to allow members to join projects 
@@ -876,8 +878,16 @@ def shared_project_join(request):
         form = JoinProjectForm(request.POST)
         if form.is_valid():
             code = form.cleaned_data['access_code']
-            project = SharedProject.objects.filter(access_code=code).first()
+            project = SharedProject.objects.select_for_update().filter(access_code=code).first()
             if project:
+                from .models import ProjectRemoval
+
+                if not user.organization_id or not user.organization.is_active:
+                    messages.error(request, 'Join an active organization before joining a project.')
+                    return redirect('organizations:shared_project_list')
+                if ProjectRemoval.objects.filter(project=project, user=user).exists():
+                    messages.error(request, 'A project manager must restore your access before you can rejoin.')
+                    return redirect('organizations:shared_project_list')
                 # Case 1: User's org is the host
                 if project.host_organization == user.organization:
                     if user in project.members.all():
@@ -1227,30 +1237,15 @@ def project_milestone_delete(request, project_pk, milestone_pk):
 @require_POST
 def shared_project_remove_member(request, project_pk, member_pk):
     project = get_user_project_or_404(request.user, project_pk)
-    user = request.user
-    
-    # Check permissions
-    can_remove = (
-        (user.organization == project.host_organization and user.is_admin) or
-        (user in project.members.all() and user.is_manager) # Allowing managers/creators to manage their project
-    )
-    
-    if not can_remove:
-         messages.error(request, "You do not have permission to remove members.")
-         return redirect('organizations:shared_project_detail', pk=project_pk)
-    
-    from django.contrib.auth import get_user_model
-    User = get_user_model()
-    member_to_remove = get_object_or_404(User, pk=member_pk)
-    
-    if member_to_remove not in project.members.all():
-         messages.error(request, "User is not in this project.")
-         return redirect('organizations:shared_project_detail', pk=project_pk)
-    
-    # Prevent removing oneself if they are the only admin/manager? No, let them leave if they want, but here it's "remove".
-    
-    project.members.remove(member_to_remove)
-    messages.success(request, f"{member_to_remove.get_full_name()} removed from project.")
+    from .project_access import remove_project_member
+
+    try:
+        if remove_project_member(request.user, project.pk, member_pk):
+            messages.success(request, 'Member removed from project.')
+        else:
+            messages.info(request, 'The member was already removed.')
+    except PermissionError as error:
+        messages.error(request, str(error))
     return redirect('organizations:shared_project_detail', pk=project_pk)
 
 
