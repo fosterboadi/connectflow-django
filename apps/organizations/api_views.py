@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from django.db import transaction
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import User
@@ -12,7 +14,7 @@ from .models import (
 )
 from .serializers import (
     OrganizationSerializer, DepartmentSerializer, TeamSerializer, SharedProjectSerializer,
-    ProjectTaskSerializer, ProjectMilestoneSerializer, ProjectFileSerializer,
+    ProjectTaskSerializer, can_edit_project_task, ProjectMilestoneSerializer, ProjectFileSerializer,
     ProjectMeetingSerializer, ProjectRiskRegisterSerializer, SubscriptionPlanSerializer,
     SubscriptionTransactionSerializer, AuditTrailSerializer, ControlTestSerializer,
     ComplianceRequirementSerializer, ComplianceEvidenceSerializer
@@ -144,7 +146,23 @@ class ProjectTaskViewSet(viewsets.ModelViewSet):
     search_fields = ['title', 'description']
 
     def get_queryset(self):
-        return ProjectTask.objects.filter(project__members=self.request.user)
+        return ProjectTask.objects.filter(project__members=self.request.user).select_related('project', 'creator', 'assigned_to')
+
+    def filter_queryset(self, queryset):
+        project = self.request.query_params.get('project') if self.action == 'list' else None
+        if project is not None:
+            try:
+                project_id = UUID(project)
+            except ValueError:
+                raise ValidationError({'project': 'Select a valid project.'})
+            queryset = queryset.filter(project_id=project_id)
+        return super().filter_queryset(queryset)
+
+    def perform_update(self, serializer):
+        task = serializer.instance
+        if not can_edit_project_task(self.request.user, task):
+            raise PermissionDenied('You do not have permission to change this task.')
+        serializer.save()
 
     def perform_create(self, serializer):
         serializer.save(creator=self.request.user)

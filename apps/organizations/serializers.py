@@ -55,14 +55,26 @@ class ProjectMilestoneSerializer(serializers.ModelSerializer):
         _validate_project_access(self, project)
         return project
 
+def can_edit_project_task(user, task):
+    return (
+        user.is_admin or user.is_manager
+        or user.pk in (task.project.created_by_id, task.creator_id, task.assigned_to_id)
+    )
+
+
 class ProjectTaskSerializer(serializers.ModelSerializer):
+    can_edit = serializers.SerializerMethodField()
     creator_details = UserSerializer(source='creator', read_only=True)
     assigned_to_details = UserSerializer(source='assigned_to', read_only=True)
 
     class Meta:
         model = ProjectTask
-        fields = ['id', 'project', 'creator', 'creator_details', 'assigned_to', 'assigned_to_details', 'title', 'description', 'status', 'due_date', 'created_at']
+        fields = ['id', 'project', 'creator', 'creator_details', 'assigned_to', 'assigned_to_details', 'title', 'description', 'status', 'due_date', 'created_at', 'can_edit']
         read_only_fields = ['creator']
+
+    def get_can_edit(self, task):
+        user = _request_user(self)
+        return bool(user and can_edit_project_task(user, task))
 
     def validate_project(self, project):
         _validate_project_access(self, project)
