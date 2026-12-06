@@ -124,3 +124,23 @@ class MobileChatControlTests(APITestCase):
             response = self.client.put(url, {'is_pinned': expected})
             self.assertEqual(response.status_code, 200, response.data)
             self.assertEqual(response.data['is_pinned'], expected)
+
+    def test_forward_retry_preserves_source_and_checks_target(self):
+        from uuid import uuid4
+
+        source = Channel.objects.create(name='Source', organization=self.sender.organization)
+        target = Channel.objects.create(name='Target', organization=self.sender.organization)
+        source.members.add(self.sender)
+        target.members.add(self.sender, self.recipient)
+        hidden = Channel.objects.create(name='Hidden', organization=self.outsider.organization)
+        hidden.members.add(self.outsider)
+        message = Message.objects.create(channel=source, sender=self.sender, content='Forward me')
+        url = reverse('message-forward', args=[message.pk])
+        key = str(uuid4())
+        self.assertEqual(self.client.post(url, {'target_channel_id': hidden.pk, 'client_message_id': key}).status_code, 404)
+        first = self.client.post(url, {'target_channel_id': target.pk, 'client_message_id': key})
+        second = self.client.post(url, {'target_channel_id': target.pk, 'client_message_id': key})
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data['id'], second.data['id'])
+        self.assertEqual(Message.objects.get(channel=target).forwarded_from_id, message.pk)
