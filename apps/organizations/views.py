@@ -1128,25 +1128,19 @@ def invite_member(request):
         form = InviteMemberForm(request.POST, organization=user.organization)
         if form.is_valid():
             email = form.cleaned_data['email']
-            from django.core.mail import send_mail
-            from django.conf import settings
-            
-            invite_link = request.build_absolute_uri(f"/accounts/register/?code={user.organization.code}&email={email}")
-            
+            from urllib.parse import urlencode
+            from .member_access import send_workspace_invite
+
+            params = urlencode({'code': user.organization.code, 'email': email})
+            invite_link = request.build_absolute_uri('/accounts/register/?' + params)
             try:
-                send_mail(
-                    subject=f'Invitation to join {user.organization.name} on ConnectFlow',
-                    message=f'You have been invited to join {user.organization.name}. Click here to join: {invite_link}',
-                    from_email=settings.DEFAULT_FROM_EMAIL if hasattr(settings, 'DEFAULT_FROM_EMAIL') else 'noreply@connectflow.com',
-                    recipient_list=[email],
-                    fail_silently=False,
-                )
+                send_workspace_invite(user, email, invite_link)
                 messages.success(request, f"Invitation sent to {email}")
-            except Exception as e:
-                # Fallback if email is not configured
-                messages.success(request, f"Please ask them to register with code: {user.organization.code}")
-                # Log error in production
-            
+            except PermissionError as error:
+                messages.error(request, str(error))
+            except OSError:
+                messages.error(request, "The invitation could not be delivered. Try again later.")
+
             return redirect('organizations:invite_member')
     else:
         form = InviteMemberForm(organization=user.organization)
@@ -1161,24 +1155,15 @@ def member_remove(request, pk):
         messages.error(request, 'Only admins can remove members.')
         return redirect('organizations:member_directory')
     
-    from django.contrib.auth import get_user_model
-    User = get_user_model()
-    member = get_object_or_404(User, pk=pk, organization=user.organization)
-    
-    if member == user:
-        messages.error(request, "You cannot remove yourself.")
+    from .member_access import remove_workspace_member
+
+    try:
+        member = remove_workspace_member(user, pk)
+    except PermissionError as error:
+        messages.error(request, str(error))
     else:
-        # Clean up associations
-        member.teams.clear()
-        member.channels.clear()
-        member.shared_projects.clear()
-        
-        # Remove from organization
-        member.organization = None
-        member.role = User.Role.TEAM_MEMBER # Reset role
-        member.save()
-        messages.success(request, f"{member.get_full_name() or member.username} has been removed from the organization and all its units.")
-    
+        messages.success(request, f"{member.get_full_name() or member.username} has been removed from the organization.")
+
     return redirect('organizations:member_directory')
 
 

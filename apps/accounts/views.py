@@ -252,10 +252,18 @@ class RegisterAPIView(View):
         # Explicitly check verification from token again to be sure (authenticate does it, but good for clarity)
         # Note: 'authenticate' already updated 'email_verified' via FirebaseBackend logic we just added.
 
-        # 3. Associate with Organization
-        user.organization = organization
-        user.role = 'TEAM_MEMBER' # Default for joining via code
-        user.save()
+        from apps.organizations.models import WorkspaceRemoval
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=user.pk)
+            if user.organization_id and user.organization_id != organization.pk:
+                return JsonResponse({'error': 'Your account already belongs to an organization.'}, status=409)
+            if WorkspaceRemoval.objects.filter(organization=organization, user=user).exists():
+                return JsonResponse({'error': 'Your access to this organization was removed.'}, status=403)
+            if not user.organization_id:
+                user.organization = organization
+                if user.role != User.Role.SUPER_ADMIN:
+                    user.role = User.Role.TEAM_MEMBER
+                user.save(update_fields=['organization', 'role'])
 
         login(request, user)
         messages.success(request, f'Successfully joined {organization.name}!')

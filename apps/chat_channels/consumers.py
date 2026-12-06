@@ -70,7 +70,16 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 }
             )
 
+    async def send(self, text_data=None, bytes_data=None, close=False):
+        if hasattr(self, 'room_group_name') and not await self.check_channel_access():
+            await self.close(code=4403)
+            return
+        await super().send(text_data=text_data, bytes_data=bytes_data, close=close)
+
     async def receive(self, text_data):
+        if not await self.check_channel_access():
+            await self.close(code=4403)
+            return
         try:
             data = json.loads(text_data)
         except json.JSONDecodeError:
@@ -331,7 +340,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
     def check_channel_access(self):
         try:
             channel = Channel.objects.get(id=self.channel_id)
-            return channel.can_user_view(self.user)
+            user = User.objects.filter(pk=self.user.pk, is_active=True).first()
+            return bool(user and not channel.is_archived and channel.can_user_view(user))
         except Channel.DoesNotExist:
             return False
 

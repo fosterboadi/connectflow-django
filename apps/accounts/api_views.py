@@ -1,3 +1,4 @@
+from urllib.parse import urlencode
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
@@ -5,7 +6,8 @@ from django.db.models import Q
 from rest_framework import mixins, permissions, serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from apps.organizations.models import Organization, SubscriptionPlan
+from apps.organizations.member_access import remove_workspace_member, send_workspace_invite
+from apps.organizations.models import Organization, SubscriptionPlan, WorkspaceRemoval
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.authtoken.models import Token
@@ -76,7 +78,7 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Updat
     queryset = User.objects.all()
     serializer_class = UserSerializer
     permission_classes = [permissions.IsAuthenticated]
-    http_method_names = ['get', 'post', 'put', 'patch', 'head', 'options']
+    http_method_names = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
         # Users can only see others in their organization
@@ -151,6 +153,71 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Updat
                         'subtitle': project.description} for project in projects)
         return Response({'results': results})
 
+    @action(detail=False, methods=['get'], url_path='directory')
+    def directory(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        results = [
+            {'id': member.pk, 'username': member.username, 'full_name': member.get_full_name(), 'role': member.role,
+             'can_manage': request.user.is_admin and member.pk != request.user.pk
+             and not (member.is_staff or member.is_superuser or member.role == User.Role.SUPER_ADMIN)}
+            for member in (page if page is not None else queryset)
+        ]
+        return self.get_paginated_response(results) if page is not None else Response(results)
+
+
+    @action(detail=False, methods=['post'], url_path='invite-member')
+    def invite_member(self, request):
+        from apps.organizations.forms import InviteMemberForm
+
+        user = request.user
+        if not user.organization_id or not (user.is_admin or user.is_manager):
+            raise PermissionDenied('Only administrators and managers can invite members.')
+        if not user.organization.can_add_user():
+            return Response({'detail': 'Your workspace has reached its seat limit.'}, status=status.HTTP_409_CONFLICT)
+        form = InviteMemberForm(request.data, organization=user.organization)
+        if not form.is_valid():
+            raise ValidationError(form.errors)
+        email = form.cleaned_data['email']
+        params = urlencode({'code': user.organization.code, 'email': email})
+        link = request.build_absolute_uri('/accounts/register/?' + params)
+        try:
+            send_workspace_invite(user, email, link)
+        except PermissionError as error:
+            raise PermissionDenied(str(error))
+        except OSError:
+            return Response({'detail': 'The invitation could not be delivered. Try again later.'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({'detail': 'Invitation sent.'})
+
+    @action(detail=True, methods=['patch', 'delete'], url_path='membership')
+    @transaction.atomic
+    def membership(self, request, pk=None):
+        from django.shortcuts import get_object_or_404
+
+        if not request.user.is_admin or not request.user.organization_id:
+            raise PermissionDenied('Only workspace administrators can manage members.')
+        if not pk or not pk.isascii() or not pk.isdecimal() or len(pk) > 18:
+            from rest_framework.exceptions import NotFound
+            raise NotFound()
+        member = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
+        if member.pk == request.user.pk or member.is_superuser or member.is_staff or member.role == User.Role.SUPER_ADMIN:
+            raise PermissionDenied('This membership cannot be changed here.')
+        if request.method == 'DELETE':
+            try:
+                remove_workspace_member(request.user, member.pk)
+            except PermissionError as error:
+                raise PermissionDenied(str(error))
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        roles = [(value, label) for value, label in User.Role.choices if value != User.Role.SUPER_ADMIN]
+        role = serializers.ChoiceField(choices=roles).run_validation(request.data.get('role'))
+        if role in (User.Role.AUDITOR, User.Role.COMPLIANCE_OFFICER) and not request.user.organization.has_feature('has_advanced_roles'):
+            raise PermissionDenied('This role requires the Advanced Roles feature.')
+        member.role = role
+        member.save(update_fields=['role'])
+        return Response({'id': member.pk, 'role': member.role})
+
     @action(detail=False, methods=['post'], url_path='workspace')
     def workspace(self, request):
         class WorkspaceInput(serializers.Serializer):
@@ -180,6 +247,8 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Updat
                     organization = Organization.objects.filter(code=code, is_active=True).first()
                     if organization is None:
                         raise ValidationError({'code': 'Invalid or inactive organization code.'})
+                    if WorkspaceRemoval.objects.filter(organization=organization, user=user).exists():
+                        raise PermissionDenied('Your access to this organization was removed.')
                     role = User.Role.TEAM_MEMBER
                 else:
                     free_plan = SubscriptionPlan.objects.filter(price_monthly=0, is_active=True).first()
