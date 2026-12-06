@@ -2,7 +2,7 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
-from apps.accounts.models import User
+from apps.accounts.models import Notification, User
 from .models import Organization, ProjectTask, SharedProject
 
 
@@ -69,3 +69,33 @@ class MobileProjectTaskTests(APITestCase):
         self.assertIsNone(reopened.data['completed_at'])
         self.client.force_authenticate(self.outsider)
         self.assertEqual(self.client.patch(url, {'is_completed': True}).status_code, 404)
+
+    def test_meeting_schedule_is_scoped_and_only_managers_can_change_it(self):
+        self.client.force_authenticate(self.owner)
+        url = reverse('project-meeting-list')
+        payload = {
+            'project': self.project.pk,
+            'title': 'Planning',
+            'start_time': '2027-01-15T09:00:00Z',
+            'end_time': '2027-01-15T10:00:00Z',
+            'meeting_link': 'https://example.com/room',
+        }
+        invalid = self.client.post(url, {**payload, 'end_time': '2027-01-15T08:00:00Z'})
+        self.assertEqual(invalid.status_code, 400, invalid.data)
+        with self.captureOnCommitCallbacks(execute=True):
+            created = self.client.post(url, payload)
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertTrue(Notification.objects.filter(recipient=self.member, title='Meeting scheduled: Planning').exists())
+        detail = reverse('project-meeting-detail', args=[created.data['id']])
+        self.assertEqual(self.client.patch(detail, {'title': 'Updated'}).status_code, 200)
+        self.client.force_authenticate(self.member)
+        listed = self.client.get(url, {'project': self.project.pk})
+        results = listed.data['results'] if isinstance(listed.data, dict) else listed.data
+        self.assertEqual([meeting['title'] for meeting in results], ['Updated'])
+        self.assertFalse(results[0]['can_manage'])
+        self.assertEqual(self.client.patch(detail, {'title': 'Unauthorized'}).status_code, 403)
+        self.assertEqual(self.client.delete(detail).status_code, 403)
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.delete(detail).status_code, 204)

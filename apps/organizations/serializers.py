@@ -117,15 +117,39 @@ class ProjectFileSerializer(serializers.ModelSerializer):
     def get_file_url(self, obj):
         return obj.file.url if obj.file else None
 
+def can_manage_project_meeting(user, meeting):
+    return (
+        user.is_admin or user.is_manager
+        or user.pk in (meeting.organizer_id, meeting.project.created_by_id)
+    )
+
+
 class ProjectMeetingSerializer(serializers.ModelSerializer):
+    can_manage = serializers.SerializerMethodField()
     organizer_details = UserSerializer(source='organizer', read_only=True)
 
     class Meta:
         model = ProjectMeeting
-        fields = ['id', 'project', 'organizer', 'organizer_details', 'title', 'description', 'start_time', 'end_time', 'meeting_link']
+        fields = ['id', 'project', 'organizer', 'organizer_details', 'title', 'description', 'start_time', 'end_time', 'meeting_link', 'can_manage']
         read_only_fields = ['organizer']
 
+    def get_can_manage(self, meeting):
+        user = _request_user(self)
+        return bool(user and can_manage_project_meeting(user, meeting))
+
+    def validate(self, attrs):
+        start = attrs.get('start_time', self.instance.start_time if self.instance else None)
+        end = attrs.get('end_time', self.instance.end_time if self.instance else None)
+        if start and end and end <= start:
+            raise serializers.ValidationError({'end_time': 'The end time must be after the start time.'})
+        link = attrs.get('meeting_link')
+        if link and not link.lower().startswith(('https://', 'http://')):
+            raise serializers.ValidationError({'meeting_link': 'Enter an HTTP or HTTPS meeting link.'})
+        return attrs
+
     def validate_project(self, project):
+        if self.instance and project.pk != self.instance.project_id:
+            raise serializers.ValidationError('A meeting cannot be moved to another project.')
         _validate_project_access(self, project)
         return project
 
