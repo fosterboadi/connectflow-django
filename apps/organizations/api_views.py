@@ -1,4 +1,7 @@
-from rest_framework import viewsets, permissions, filters
+from django.db import transaction
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from apps.accounts.models import User
+from rest_framework import viewsets, permissions, filters, serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import (
@@ -76,6 +79,28 @@ class SharedProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return SharedProject.objects.filter(members=user)
+
+    @action(detail=False, methods=['post'], url_path='join')
+    @transaction.atomic
+    def join(self, request):
+        field = serializers.CharField(max_length=50)
+        code = field.run_validation(request.data.get('access_code'))
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        if not user.organization_id or not user.organization.is_active:
+            raise PermissionDenied('Join an active organization before joining a project.')
+        if not user.email_verified:
+            raise PermissionDenied('Verify your email before joining a project.')
+
+        project = SharedProject.objects.select_for_update().filter(access_code=code).first()
+        if project is None:
+            raise ValidationError({'access_code': 'Invalid project code.'})
+        organization_id = user.organization_id
+        if project.host_organization_id != organization_id and not project.guest_organizations.filter(pk=organization_id).exists():
+            if not user.is_admin:
+                raise PermissionDenied('An organization administrator must join this project first.')
+            project.guest_organizations.add(organization_id)
+        project.members.add(user)
+        return Response(self.get_serializer(project).data)
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user, host_organization=self.request.user.organization)

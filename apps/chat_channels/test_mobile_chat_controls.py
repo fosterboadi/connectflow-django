@@ -1,0 +1,70 @@
+from django.test import override_settings
+from django.urls import reverse
+from rest_framework.test import APITestCase
+
+from apps.accounts.models import Notification, User
+from apps.organizations.models import Organization
+from .models import Channel
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class MobileChatControlTests(APITestCase):
+    def setUp(self):
+        organization = Organization.objects.create(name='Chat workspace', code='CHAT')
+        partner = Organization.objects.create(name='Different workspace', code='OTHER')
+        self.sender = User.objects.create_user(username='sender', organization=organization)
+        self.recipient = User.objects.create_user(username='recipient', organization=organization)
+        self.outsider = User.objects.create_user(username='outsider', organization=partner)
+        self.client.force_authenticate(self.sender)
+
+    def test_direct_conversation_is_shared_and_reused(self):
+        url = reverse('channel-direct')
+        first = self.client.post(url, {'recipient_id': self.recipient.pk})
+        self.assertEqual(first.status_code, 200, first.data)
+        self.client.force_authenticate(self.recipient)
+        second = self.client.post(url, {'recipient_id': self.sender.pk})
+        self.assertEqual(first.data['id'], second.data['id'])
+        self.assertEqual(Channel.objects.get(pk=first.data['id']).members.count(), 2)
+
+    def test_rejects_self_and_outside_recipient(self):
+        url = reverse('channel-direct')
+        self.assertEqual(self.client.post(url, {'recipient_id': self.sender.pk}).status_code, 400)
+        self.assertEqual(self.client.post(url, {'recipient_id': self.outsider.pk}).status_code, 400)
+
+    def test_preferences_are_private_to_the_channel_member(self):
+        channel = Channel.objects.create(name='Private chat', organization=self.sender.organization, is_private=True)
+        channel.members.add(self.sender, self.recipient)
+        url = reverse('channel-preferences', args=[channel.pk])
+        self.assertEqual(self.client.get(url).data, {'notification_level': 'ALL', 'is_muted': False})
+        updated = self.client.patch(url, {'notification_level': 'MENTIONS', 'is_muted': True})
+        self.assertEqual(updated.data, {'notification_level': 'MENTIONS', 'is_muted': True})
+        self.assertEqual(self.client.get(url).data, updated.data)
+        self.client.force_authenticate(self.recipient)
+        self.assertEqual(self.client.get(url).data, {'notification_level': 'ALL', 'is_muted': False})
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.patch(url, {'is_muted': True}).status_code, 404)
+
+    def test_rest_messages_honor_mute_and_do_not_alert_an_outsider(self):
+        response = self.client.post(reverse('channel-direct'), {'recipient_id': self.recipient.pk})
+        channel_id = response.data['id']
+        preference_url = reverse('channel-preferences', args=[channel_id])
+        self.client.force_authenticate(self.recipient)
+        self.client.patch(preference_url, {'is_muted': True})
+        self.client.force_authenticate(self.sender)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse('message-list'), {
+                'channel': channel_id, 'content': 'Message for @outsider', 'message_type': 'TEXT',
+            })
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(Notification.objects.filter(recipient=self.recipient, notification_type='MESSAGE').exists())
+        self.assertFalse(Notification.objects.filter(recipient=self.outsider).exists())
+
+        self.client.force_authenticate(self.recipient)
+        self.client.patch(preference_url, {'is_muted': False})
+        self.client.force_authenticate(self.sender)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse('message-list'), {
+                'channel': channel_id, 'content': 'Another message', 'message_type': 'TEXT',
+            })
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Notification.objects.filter(recipient=self.recipient, notification_type='MESSAGE').count(), 1)
