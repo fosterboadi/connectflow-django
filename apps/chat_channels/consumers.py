@@ -311,89 +311,11 @@ class ChatConsumer(AsyncWebsocketConsumer):
             'status': event['status']
         }))
 
-    async def trigger_notifications(self, message):
-        """Logic to determine who needs a notification for this new message."""
-        from apps.accounts.models import Notification, User
-        from django.urls import reverse
-        import re
-        
-        channel = await database_sync_to_async(lambda: message.channel)()
-        channel_type = await database_sync_to_async(lambda: channel.channel_type)()
-        channel_url = reverse('chat_channels:channel_detail', kwargs={'pk': str(channel.id)})
-        
-        # 1. Handle Mentions (@username)
-        mentions = re.findall(r'@(\w+)', message.content)
-        recipient_ids = set() # Track who we've notified to avoid duplicates
-        
-        if mentions:
-            for username in set(mentions):
-                try:
-                    recipient = await database_sync_to_async(User.objects.get)(username=username)
-                    if recipient.id != self.user.id:
-                        notification = await database_sync_to_async(Notification.notify)(
-                            recipient=recipient,
-                            sender=self.user,
-                            title=f"Mentioned in #{channel.name}",
-                            content=f"{self.user.get_full_name()} mentioned you: {message.content[:50]}...",
-                            notification_type='MENTION',
-                            link=channel_url
-                        )
-                        await self.broadcast_notification(recipient.id, notification)
-                        recipient_ids.add(recipient.id)
-                except User.DoesNotExist:
-                    continue
-                except Exception: # nosec
-                    # Log unexpected errors if needed, but continue to next mention
-                    continue
-        
-        # 2. Handle Replies (Notify original sender)
-        parent = await database_sync_to_async(lambda: message.parent_message)()
-        if parent:
-            parent_sender = await database_sync_to_async(lambda: parent.sender)()
-            if parent_sender.id != self.user.id and parent_sender.id not in recipient_ids:
-                notification = await database_sync_to_async(Notification.notify)(
-                    recipient=parent_sender,
-                    sender=self.user,
-                    title=f"New reply in #{channel.name}",
-                    content=f"{self.user.get_full_name()} replied to your message: {message.content[:50]}...",
-                    notification_type='MESSAGE',
-                    link=channel_url
-                )
-                await self.broadcast_notification(parent_sender.id, notification)
-                recipient_ids.add(parent_sender.id)
+    @database_sync_to_async
+    def trigger_notifications(self, message):
+        from .message_notifications import notify_for_message
 
-        # 3. Handle Direct Messages (Notify the other person if not already notified)
-        if channel_type == 'DIRECT':
-            other_members = await database_sync_to_async(
-                lambda: list(channel.members.exclude(id=self.user.id))
-            )()
-            
-            for recipient in other_members:
-                if recipient.id not in recipient_ids:
-                    notification = await database_sync_to_async(Notification.notify)(
-                        recipient=recipient,
-                        sender=self.user,
-                        title=f"New message from {self.user.get_full_name()}",
-                        content=message.content[:100],
-                        notification_type='MESSAGE',
-                        link=channel_url
-                    )
-                    await self.broadcast_notification(recipient.id, notification)
-
-    async def broadcast_notification(self, recipient_id, notification):
-        """Send a notification message to a specific user's notification group."""
-        await self.channel_layer.group_send(
-            f"notifications_{recipient_id}",
-            {
-                'type': 'send_notification',
-                'id': str(notification.id),
-                'title': notification.title,
-                'content': notification.content,
-                'notification_type': notification.notification_type,
-                'link': notification.link,
-                'created_at': "Just now"
-            }
-        )
+        notify_for_message(message)
 
     @database_sync_to_async
     def get_user_org_name(self):

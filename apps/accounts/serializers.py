@@ -9,9 +9,9 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'username', 'email', 'first_name', 'last_name', 'full_name',
             'role', 'avatar', 'professional_role', 'bio', 
-            'status', 'theme', 'timezone'
+            'status', 'theme', 'timezone', 'organization', 'email_verified'
         ]
-        read_only_fields = ['id', 'role']
+        read_only_fields = ['id', 'role', 'organization', 'email_verified']
 
     def get_avatar(self, obj):
         if obj.avatar:

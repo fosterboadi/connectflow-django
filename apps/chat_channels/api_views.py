@@ -1,9 +1,13 @@
+from uuid import uuid4
+
 from rest_framework import viewsets, permissions, serializers, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError
+from apps.accounts.models import User
 from .socket_ticket import issue_ticket
+from .message_notifications import notify_for_message
 from .models import Channel, Message, Attachment, MessageReaction, MessageReadReceipt, ChannelNotificationSettings
 from .serializers import (
     ChannelSerializer, MessageSerializer, AttachmentSerializer, 
@@ -72,6 +76,67 @@ class ChannelViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         channel = serializer.save(created_by=self.request.user)
         channel.members.add(self.request.user)
+
+    @action(detail=False, methods=['post'], url_path='direct')
+    @transaction.atomic
+    def direct(self, request):
+        if not request.user.organization_id:
+            raise PermissionDenied('Join an organization to start a conversation.')
+        recipient_id = serializers.IntegerField(min_value=1, max_value=9223372036854775807).run_validation(
+            request.data.get('recipient_id')
+        )
+        if request.user.pk == recipient_id:
+            raise serializers.ValidationError({'recipient_id': 'Choose another member.'})
+        members = list(User.objects.select_for_update().filter(
+            pk__in=[request.user.pk, recipient_id],
+            organization_id=request.user.organization_id,
+            is_active=True,
+        ).order_by('pk'))
+        if len(members) != 2:
+            raise serializers.ValidationError({'recipient_id': 'This member is unavailable.'})
+
+        channel = Channel.objects.filter(
+            organization_id=request.user.organization_id,
+            channel_type=Channel.ChannelType.DIRECT,
+            is_archived=False,
+            members=members[0],
+        ).filter(members=members[1]).first()
+        if channel is None:
+            channel = Channel.objects.create(
+                organization_id=request.user.organization_id,
+                name=f'dm-{uuid4().hex}',
+                channel_type=Channel.ChannelType.DIRECT,
+                is_private=True,
+                created_by=request.user,
+            )
+            channel.members.add(*members)
+        return Response(self.get_serializer(channel).data)
+
+    @action(detail=True, methods=['get', 'patch'], url_path='preferences')
+    def preferences(self, request, pk=None):
+        channel = self.get_object()
+        if not channel.can_user_view(request.user):
+            raise PermissionDenied('You do not have permission to view this channel.')
+        filters = {'user': request.user, 'channel': channel}
+        preference = ChannelNotificationSettings.objects.filter(**filters).first()
+        if request.method == 'PATCH':
+            updates = serializers.Serializer(data=request.data)
+            updates.fields['notification_level'] = serializers.ChoiceField(
+                choices=ChannelNotificationSettings.NotificationLevel.choices, required=False,
+            )
+            updates.fields['is_muted'] = serializers.BooleanField(required=False)
+            updates.is_valid(raise_exception=True)
+            values = dict(updates.validated_data)
+            if 'is_muted' in values:
+                values['muted_until'] = None
+            preference, _ = ChannelNotificationSettings.objects.update_or_create(
+                **filters, defaults=values,
+            )
+        preference = preference or ChannelNotificationSettings(**filters)
+        return Response({
+            'notification_level': preference.notification_level,
+            'is_muted': preference.is_currently_muted,
+        })
 
     @action(detail=True, methods=['get'])
     def messages(self, request, pk=None):
@@ -149,11 +214,13 @@ class MessageViewSet(viewsets.ModelViewSet):
         self._broadcast_created_message(serializer.save(sender=self.request.user))
 
     def _broadcast_created_message(self, message):
-        transaction.on_commit(
-            lambda: self._broadcast(message, 'chat_message'),
-            using=message._state.db,
-            robust=True,
-        )
+        def deliver():
+            try:
+                self._broadcast(message, 'chat_message')
+            finally:
+                notify_for_message(message)
+
+        transaction.on_commit(deliver, using=message._state.db, robust=True)
 
     def perform_destroy(self, instance):
         if instance.sender != self.request.user and not self.request.user.is_admin:
