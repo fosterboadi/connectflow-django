@@ -23,6 +23,12 @@ class FormSerializer(serializers.ModelSerializer):
     fields = FormFieldSerializer(many=True, read_only=True)
     creator_details = UserSerializer(source='created_by', read_only=True)
     response_count = serializers.ReadOnlyField()
+    is_accepting_responses = serializers.ReadOnlyField()
+    can_review = serializers.SerializerMethodField()
+
+    def get_can_review(self, form):
+        request = self.context.get('request')
+        return bool(request and (request.user.pk == form.created_by_id or request.user.is_superuser))
 
     class Meta:
         model = Form
@@ -31,7 +37,7 @@ class FormSerializer(serializers.ModelSerializer):
             'share_link', 'is_public', 'allow_anonymous', 'require_login', 
             'is_active', 'accepts_responses', 'max_responses', 'closes_at', 
             'send_email_on_submit', 'notification_emails', 'created_by', 
-            'creator_details', 'fields', 'response_count', 'created_at'
+            'creator_details', 'fields', 'response_count', 'is_accepting_responses', 'can_review', 'created_at'
         ]
         read_only_fields = ['organization', 'created_by', 'share_link', 'created_at']
 
@@ -46,6 +52,12 @@ class FormResponseSerializer(serializers.ModelSerializer):
             'respondent_email', 'answers', 'submitted_at', 'respondent_name'
         ]
         read_only_fields = ['user', 'is_anonymous', 'submitted_at']
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.is_anonymous:
+            data.update(user=None, user_details=None, respondent_email='')
+        return data
 
     def validate_form(self, form):
         request = self.context.get('request')
