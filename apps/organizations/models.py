@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 import uuid
@@ -814,3 +815,16 @@ def notify_members_added_to_project(sender, instance, action, pk_set, **kwargs):
                 )
             except Exception as e:
                 print(f"Error sending notification: {e}")
+
+
+class WorkspaceRemoval(models.Model):
+    """A member removed by an administrator cannot rejoin using the shared code."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('organization', 'user'), name='unique_workspace_removal'),
+        ]

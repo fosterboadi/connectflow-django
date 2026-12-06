@@ -73,3 +73,28 @@ class SocketTicketTests(TransactionTestCase):
                 await socket.disconnect()
 
         async_to_sync(verify)()
+
+    def test_already_connected_socket_stops_receiving_after_membership_removal(self):
+        from channels.layers import get_channel_layer
+        from apps.organizations.member_access import remove_workspace_member
+
+        self.sender.role = 'ORG_ADMIN'
+        self.sender.save(update_fields=['role'])
+        ticket = self.receiver_api.post(self.ticket_url).data['protocol']
+
+        async def verify():
+            socket = WebsocketCommunicator(application, self.socket_path, subprotocols=[ticket])
+            self.assertEqual(await socket.connect(), (True, ticket))
+            try:
+                presence = await socket.receive_json_from()
+                self.assertEqual(presence['type'], 'presence')
+                await sync_to_async(remove_workspace_member)(self.sender, self.receiver.pk)
+                await get_channel_layer().group_send(f'chat_{self.channel.pk}', {
+                    'type': 'message_update', 'message_id': 'test', 'message': 'After removal',
+                })
+                event = await socket.receive_output()
+                self.assertEqual(event, {'type': 'websocket.close', 'code': 4403})
+            finally:
+                await socket.disconnect()
+
+        async_to_sync(verify)()
