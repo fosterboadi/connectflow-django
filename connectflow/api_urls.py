@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework import routers
 from apps.accounts.api_views import UserViewSet, NotificationViewSet, api_login, api_logout
+from apps.accounts.mobile_administration import administration_access, mobile_billing, mobile_platform
 from apps.organizations.api_views import (
     OrganizationViewSet, DepartmentViewSet, TeamViewSet, SharedProjectViewSet,
     ProjectTaskViewSet, ProjectMilestoneViewSet, ProjectFileViewSet,
@@ -84,6 +85,9 @@ router.register(r'leave-requests', LeaveRequestViewSet, basename='leave-request'
 router.register(r'leave-balances', LeaveBalanceViewSet, basename='leave-balance')
 
 urlpatterns = [
+    path('administration/access/', administration_access, name='mobile-administration-access'),
+    path('administration/billing/', mobile_billing, name='mobile-billing'),
+    path('administration/platform/', mobile_platform, name='mobile-platform'),
     path('login/', api_login, name='api_login'),
     path('logout/', api_logout, name='api_logout'),
     path('', include(router.urls)),
