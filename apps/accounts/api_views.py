@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from rest_framework import mixins, permissions, serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -92,6 +93,63 @@ class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Updat
     def me(self, request):
         serializer = self.get_serializer(request.user)
         return Response(serializer.data)
+
+    @action(detail=True, methods=['get'], url_path='directory-profile')
+    def directory_profile(self, request, pk=None):
+        from django.shortcuts import get_object_or_404
+
+        if not pk or not pk.isascii() or not pk.isdecimal() or len(pk) > 18:
+            from rest_framework.exceptions import NotFound
+            raise NotFound()
+        member = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response({
+            'id': member.pk,
+            'username': member.username,
+            'full_name': member.get_full_name(),
+            'professional_role': member.professional_role,
+            'bio': member.bio,
+        })
+
+    @action(detail=False, methods=['get'], url_path='workspace-search')
+    def workspace_search(self, request):
+        from apps.chat_channels.api_views import ChannelViewSet
+        from apps.organizations.models import SharedProject
+
+        query = request.query_params.get('q', '').strip()
+        if not query or not request.user.organization_id:
+            return Response({'results': []})
+        if len(query) > 120:
+            raise ValidationError({'q': 'Use a search term of 120 characters or fewer.'})
+
+        people = self.get_queryset().filter(
+            Q(username__icontains=query) | Q(first_name__icontains=query)
+            | Q(last_name__icontains=query) | Q(professional_role__icontains=query)
+        )[:10]
+        channels = ChannelViewSet.get_queryset_for_user(request.user).filter(
+            Q(name__icontains=query) | Q(description__icontains=query)
+        ).order_by('name')
+        projects = SharedProject.objects.filter(members=request.user).filter(
+            Q(name__icontains=query) | Q(description__icontains=query)
+        ).order_by('name')[:10]
+
+        results = [
+            {'kind': 'person', 'id': str(member.pk), 'title': member.get_full_name() or member.username,
+             'subtitle': member.professional_role}
+            for member in people
+        ]
+        channel_results = []
+        for channel in channels.iterator():
+            if channel.can_user_view(request.user):
+                channel_results.append({
+                    'kind': 'channel', 'id': str(channel.pk), 'title': channel.name,
+                    'subtitle': channel.get_channel_type_display(),
+                })
+                if len(channel_results) == 10:
+                    break
+        results.extend(channel_results)
+        results.extend({'kind': 'project', 'id': str(project.pk), 'title': project.name,
+                        'subtitle': project.description} for project in projects)
+        return Response({'results': results})
 
     @action(detail=False, methods=['post'], url_path='workspace')
     def workspace(self, request):
