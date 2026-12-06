@@ -209,6 +209,67 @@ class MessageViewSet(viewsets.ModelViewSet):
             self._broadcast_created_message(message)
         return Response(self.get_serializer(message).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
+    @action(detail=False, methods=['post'], url_path='media')
+    @transaction.atomic
+    def media(self, request):
+        class MediaMessageInput(serializers.Serializer):
+            channel = serializers.UUIDField()
+            client_message_id = serializers.UUIDField()
+            parent_message = serializers.UUIDField(required=False)
+            content = serializers.CharField(required=False, allow_blank=True, max_length=10000)
+            file = serializers.FileField()
+            voice_duration = serializers.IntegerField(required=False, min_value=1)
+
+        input_serializer = MediaMessageInput(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        values = input_serializer.validated_data
+        channel = ChannelViewSet.get_queryset_for_user(request.user).filter(pk=values['channel']).first()
+        if channel is None or not channel.can_user_view(request.user):
+            return Response({'detail': 'Channel not found.'}, status=status.HTTP_404_NOT_FOUND)
+        self._require_post_access(channel)
+
+        upload = values['file']
+        if upload.size > 100 * 1024 * 1024:
+            raise serializers.ValidationError({'file': 'Choose a file no larger than 100 MB.'})
+        mime = upload.content_type or ''
+        voice_duration = values.get('voice_duration')
+        if voice_duration is not None and not mime.startswith('audio/'):
+            raise serializers.ValidationError({'file': 'Choose an audio file for a voice message.'})
+        if voice_duration is not None:
+            message_type = Message.MessageType.VOICE
+        elif mime.startswith('image/'):
+            message_type = Message.MessageType.IMAGE
+        elif mime.startswith('video/'):
+            message_type = Message.MessageType.VIDEO
+        else:
+            message_type = Message.MessageType.FILE
+
+        parent = None
+        if 'parent_message' in values:
+            parent = Message.objects.filter(pk=values['parent_message'], channel=channel).first()
+            if not parent:
+                raise serializers.ValidationError({'parent_message': 'Choose a message in this channel.'})
+
+        message, created = Message.all_objects.get_or_create(
+            channel=channel, sender=request.user, client_message_id=values['client_message_id'],
+            defaults={
+                'content': values.get('content', ''), 'parent_message': parent,
+                'message_type': message_type, 'voice_duration': voice_duration,
+            },
+        )
+        if message.is_deleted:
+            return Response({'detail': 'This message was already sent and deleted.'}, status=status.HTTP_410_GONE)
+        if not created and (message.message_type != message_type or message.forwarded_from_id):
+            return Response({'detail': 'The request key is already in use.'}, status=status.HTTP_409_CONFLICT)
+        if created:
+            if voice_duration is not None:
+                message.voice_message = upload
+                message.save(update_fields=['voice_message'])
+            else:
+                Attachment.objects.create(message=message, file=upload)
+            self._broadcast_created_message(message)
+        return Response(self.get_serializer(message).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
     def _require_post_access(self, channel):
         if not channel.can_user_post(self.request.user):
             raise PermissionDenied("You do not have permission to post in this channel.")
@@ -540,7 +601,7 @@ class MessageViewSet(viewsets.ModelViewSet):
                 'sender_name': s_data['sender_details']['full_name'] if s_data['sender_details'] else 'Unknown',
                 'sender_avatar': s_data['sender_details']['avatar'] if s_data['sender_details'] else None,
                 'timestamp': s_data['created_at'],
-                'voice_message_url': s_data['voice_message'],
+                'voice_message_url': s_data['voice_message_url'],
                 'voice_duration': s_data['voice_duration'],
                 'attachments': s_data['attachments'],
                 'is_pinned': s_data['is_pinned'],
