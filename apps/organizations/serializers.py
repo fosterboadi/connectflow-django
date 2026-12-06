@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import serializers
 from .models import (
     Organization, Department, Team, SharedProject, ProjectTask, 
@@ -50,6 +51,19 @@ class ProjectMilestoneSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProjectMilestone
         fields = ['id', 'project', 'title', 'description', 'target_date', 'is_completed', 'completed_at']
+        read_only_fields = ['completed_at']
+
+    def create(self, validated_data):
+        if validated_data.get('is_completed'):
+            validated_data['completed_at'] = timezone.now()
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        completed = validated_data.get('is_completed', instance.is_completed)
+        if completed != instance.is_completed:
+            validated_data['completed_at'] = timezone.now() if completed else None
+        return super().update(instance, validated_data)
+
 
     def validate_project(self, project):
         _validate_project_access(self, project)
@@ -75,6 +89,13 @@ class ProjectTaskSerializer(serializers.ModelSerializer):
     def get_can_edit(self, task):
         user = _request_user(self)
         return bool(user and can_edit_project_task(user, task))
+
+    def validate(self, attrs):
+        project = attrs.get('project', self.instance.project if self.instance else None)
+        assignee = attrs.get('assigned_to', self.instance.assigned_to if self.instance else None)
+        if project and assignee and not project.members.filter(pk=assignee.pk).exists():
+            raise serializers.ValidationError({'assigned_to': 'Choose a member of this project.'})
+        return attrs
 
     def validate_project(self, project):
         _validate_project_access(self, project)

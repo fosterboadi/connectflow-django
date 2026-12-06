@@ -39,3 +39,33 @@ class MobileProjectTaskTests(APITestCase):
         self.assertEqual(self.client.patch(url, {'status': 'COMPLETED'}).status_code, 200)
         self.task.refresh_from_db()
         self.assertEqual(self.task.status, 'COMPLETED')
+
+    def test_assignments_are_scoped_to_project_members(self):
+        self.client.force_authenticate(self.owner)
+        members = self.client.get(reverse('project-members', args=[self.project.pk]))
+        self.assertEqual({member['id'] for member in members.data}, {self.owner.pk, self.member.pk})
+        url = reverse('project-task-detail', args=[self.task.pk])
+        self.assertEqual(self.client.patch(url, {'assigned_to': self.outsider.pk}).status_code, 400)
+        response = self.client.patch(url, {'assigned_to': self.member.pk})
+        self.assertEqual(response.status_code, 200)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.assigned_to_id, self.member.pk)
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.get(reverse('project-members', args=[self.project.pk])).status_code, 404)
+
+    def test_milestone_completion_can_be_retried_and_reopened(self):
+        self.client.force_authenticate(self.member)
+        response = self.client.post(reverse('project-milestone-list'), {
+            'project': self.project.pk, 'title': 'Start delivery', 'target_date': '2027-01-15',
+        })
+        self.assertEqual(response.status_code, 201, response.data)
+        url = reverse('project-milestone-detail', args=[response.data['id']])
+        first_completion = self.client.patch(url, {'is_completed': True})
+        self.assertEqual(first_completion.status_code, 200, first_completion.data)
+        self.assertIsNotNone(first_completion.data['completed_at'])
+        retry = self.client.patch(url, {'is_completed': True})
+        self.assertEqual(retry.data['completed_at'], first_completion.data['completed_at'])
+        reopened = self.client.patch(url, {'is_completed': False})
+        self.assertIsNone(reopened.data['completed_at'])
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.patch(url, {'is_completed': True}).status_code, 404)
