@@ -33,14 +33,18 @@ class ChannelNotificationSettingsSerializer(serializers.ModelSerializer):
         return channel
 
 class AttachmentSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
     url = serializers.SerializerMethodField()
     
     class Meta:
         model = Attachment
-        fields = ['id', 'url', 'is_image', 'is_video']
+        fields = ['id', 'name', 'url', 'is_image', 'is_video']
+
+    def get_name(self, obj):
+        return obj.file.public_id.rsplit('/', 1)[-1]
 
     def get_url(self, obj):
-        return obj.file.url
+        return obj.file.build_url(secure=True)
 
 class MessageReactionSerializer(serializers.ModelSerializer):
     username = serializers.ReadOnlyField(source='user.username')
@@ -59,6 +63,7 @@ class MessageReactionSerializer(serializers.ModelSerializer):
         return message
 
 class MessageSerializer(serializers.ModelSerializer):
+    voice_message_url = serializers.SerializerMethodField()
     sender_details = UserSerializer(source='sender', read_only=True)
     attachments = AttachmentSerializer(many=True, read_only=True)
     reactions = MessageReactionSerializer(many=True, read_only=True)
@@ -71,12 +76,15 @@ class MessageSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'channel', 'sender', 'sender_details', 'content', 
             'message_type', 'status',
-            'parent_message', 'parent_details', 'voice_message', 'voice_duration', 
+            'parent_message', 'parent_details', 'voice_message', 'voice_message_url', 'voice_duration',
             'is_edited', 'is_pinned', 'forwarded_from', 'star_count', 'is_starred',
             'is_deleted', 'deleted_at', 'deleted_by',
             'created_at', 'attachments', 'reactions'
         ]
         read_only_fields = ['sender', 'is_edited', 'is_deleted', 'created_at', 'is_pinned']
+
+    def get_voice_message_url(self, obj):
+        return obj.voice_message.build_url(secure=True) if obj.voice_message else None
 
     def validate_channel(self, channel):
         request = self.context.get('request')
