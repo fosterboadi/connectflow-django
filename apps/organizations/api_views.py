@@ -3,6 +3,8 @@ from uuid import UUID
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
+from django.db.models import Count, Q
+from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import Notification, User
@@ -22,7 +24,6 @@ from .serializers import (
     SubscriptionTransactionSerializer, AuditTrailSerializer, ControlTestSerializer,
     ComplianceRequirementSerializer, ComplianceEvidenceSerializer
 )
-from .permissions import HasSubscriptionFeature
 from .project_access import can_manage_project_members, remove_project_member, restore_project_member
 from .models import ProjectRemoval
 
@@ -168,17 +169,51 @@ class SharedProjectViewSet(viewsets.ModelViewSet):
             raise PermissionDenied(str(error))
         return Response({'detail': 'Project membership updated.'})
 
-    @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated, HasSubscriptionFeature('has_analytics')])
+    @action(detail=True, methods=['get'])
     def analytics(self, request, pk=None):
         project = self.get_object()
-        # Scale-Ready: Return basic stats for the API
-        data = {
+        if not project.host_organization.has_feature('has_analytics'):
+            raise PermissionDenied('Project analytics requires an eligible host organization plan.')
+        organizations = Organization.objects.filter(
+            Q(pk=project.host_organization_id) | Q(pk__in=project.guest_organizations.values('pk'))
+        ).order_by('name')
+        contributors = project.members.annotate(
+            completed_tasks=Count('assigned_tasks', filter=Q(
+                assigned_tasks__project=project, assigned_tasks__status='COMPLETED',
+            ), distinct=True),
+            files_uploaded=Count('projectfile', filter=Q(projectfile__project=project), distinct=True),
+        ).order_by('-completed_tasks', '-files_uploaded', 'username')
+        return Response({
             'member_count': project.members.count(),
             'channel_count': project.channels.count(),
             'file_count': project.files.count(),
             'task_count': project.tasks.count(),
-        }
-        return Response(data)
+            'task_statuses': list(project.tasks.values('status').annotate(count=Count('pk')).order_by('status')),
+            'organizations': [{
+                'id': org.pk,
+                'name': org.name,
+                'member_count': project.members.filter(organization=org).count(),
+                'tasks_assigned': project.tasks.filter(assigned_to__organization=org).count(),
+                'tasks_completed': project.tasks.filter(assigned_to__organization=org, status='COMPLETED').count(),
+                'files_uploaded': project.files.filter(uploader__organization=org).count(),
+            } for org in organizations],
+            'contributors': list(contributors.values('id', 'username', 'completed_tasks', 'files_uploaded')[:5]),
+        })
+
+    @action(detail=True, methods=['get'])
+    def governance(self, request, pk=None):
+        project = self.get_object()
+        if not project.host_organization.has_feature('has_governance_suite'):
+            raise PermissionDenied('Project governance requires an eligible host organization plan.')
+        applicable = project.compliance_requirements.filter(applicable=True)
+        covered = applicable.filter(evidence__review_status='APPROVED').distinct().count()
+        return Response({
+            'applicable_requirements': applicable.count(),
+            'covered_requirements': covered,
+            'passed_controls': project.control_tests.filter(test_result='PASS').count(),
+            'total_controls': project.control_tests.count(),
+            'can_manage_requirements': request.user.is_admin or request.user.role == User.Role.COMPLIANCE_OFFICER,
+        })
 
 class ProjectTaskViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectTaskSerializer
@@ -296,12 +331,82 @@ class ProjectMeetingViewSet(viewsets.ModelViewSet):
         transaction.on_commit(deliver, robust=True)
 
 
-class ProjectRiskRegisterViewSet(viewsets.ModelViewSet):
-    serializer_class = ProjectRiskRegisterSerializer
+def require_compliance_manager(user):
+    if not (user.is_admin or user.role == User.Role.COMPLIANCE_OFFICER):
+        raise PermissionDenied('Only administrators and compliance officers can manage compliance requirements and reviews.')
+
+
+class ProjectGovernanceViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
+    project_lookup = 'project'
+    actor_field = None
 
     def get_queryset(self):
-        return ProjectRiskRegister.objects.filter(project__members=self.request.user)
+        queryset = super().get_queryset().filter(**{
+            f'{self.project_lookup}__members': self.request.user,
+        })
+        project_id = self.request.query_params.get('project')
+        if project_id is not None:
+            try:
+                project_id = UUID(project_id)
+            except ValueError:
+                raise ValidationError({'project': 'Select a valid project.'})
+            project = get_object_or_404(SharedProject.objects.filter(members=self.request.user), pk=project_id)
+            self.require_plan(project)
+            return queryset.filter(**{self.project_lookup: project})
+        return queryset.filter(**{
+            f'{self.project_lookup}__host_organization__subscription_plan__has_governance_suite': True,
+        })
+
+    def require_plan(self, project):
+        if not project.host_organization.has_feature('has_governance_suite'):
+            raise PermissionDenied('Project governance requires an eligible host organization plan.')
+
+    def validate_write(self, serializer):
+        data = serializer.validated_data
+        field = self.project_lookup.split('__')[0]
+        parent = data.get(field, getattr(serializer.instance, field, None))
+        if serializer.instance and parent.pk != getattr(serializer.instance, field + '_id'):
+            raise ValidationError({field: 'This record cannot be moved.'})
+        project = parent if field == 'project' else parent.project
+        if not project.members.filter(pk=self.request.user.pk).exists():
+            raise PermissionDenied('You must be a member of this project.')
+        self.require_plan(project)
+        owner = data.get('owner')
+        if owner and not project.members.filter(pk=owner.pk).exists():
+            raise ValidationError({'owner': 'Choose a project member.'})
+        return project
+
+    def perform_create(self, serializer):
+        self.validate_write(serializer)
+        actor = {self.actor_field: self.request.user} if self.actor_field else {}
+        serializer.save(**actor)
+
+    def perform_update(self, serializer):
+        project = self.validate_write(serializer)
+        self.require_manager_or_author(serializer.instance, project)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        project = instance.requirement.project if self.project_lookup != 'project' else instance.project
+        self.require_manager_or_author(instance, project)
+        instance.delete()
+
+    def require_manager_or_author(self, instance, project):
+        user = self.request.user
+        author = getattr(instance, self.actor_field + '_id', None) if self.actor_field else None
+        if author != user.pk and not can_manage_project_members(user, project):
+            raise PermissionDenied('Only the record author or a project manager can change this record.')
+
+
+class ProjectRiskRegisterViewSet(ProjectGovernanceViewSet):
+    queryset = ProjectRiskRegister.objects.select_related('owner').order_by('-created_at', 'pk')
+    serializer_class = ProjectRiskRegisterSerializer
+    actor_field = 'owner'
+
+    def perform_create(self, serializer):
+        self.validate_write(serializer)
+        serializer.save(owner=serializer.validated_data.get('owner', self.request.user))
 
 class SubscriptionPlanViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = SubscriptionPlan.objects.all()
@@ -315,30 +420,56 @@ class SubscriptionTransactionViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return SubscriptionTransaction.objects.filter(organization=self.request.user.organization)
 
-class AuditTrailViewSet(viewsets.ModelViewSet):
+class AuditTrailViewSet(ProjectGovernanceViewSet):
+    queryset = AuditTrail.objects.select_related('auditor').order_by('-audit_date', 'pk')
     serializer_class = AuditTrailSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    actor_field = 'auditor'
 
-    def get_queryset(self):
-        return AuditTrail.objects.filter(project__members=self.request.user)
 
-class ControlTestViewSet(viewsets.ModelViewSet):
+class ControlTestViewSet(ProjectGovernanceViewSet):
+    queryset = ControlTest.objects.select_related('tester').order_by('-created_at', 'pk')
     serializer_class = ControlTestSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    actor_field = 'tester'
 
-    def get_queryset(self):
-        return ControlTest.objects.filter(project__members=self.request.user)
 
-class ComplianceRequirementViewSet(viewsets.ModelViewSet):
+class ComplianceRequirementViewSet(ProjectGovernanceViewSet):
+    queryset = ComplianceRequirement.objects.order_by('regulation', 'requirement_id', 'pk')
     serializer_class = ComplianceRequirementSerializer
-    permission_classes = [permissions.IsAuthenticated]
 
-    def get_queryset(self):
-        return ComplianceRequirement.objects.filter(project__members=self.request.user)
+    def require_manager_or_author(self, instance, project):
+        require_compliance_manager(self.request.user)
 
-class ComplianceEvidenceViewSet(viewsets.ModelViewSet):
+    def perform_create(self, serializer):
+        project = self.validate_write(serializer)
+        self.require_manager_or_author(None, project)
+        serializer.save()
+
+
+class ComplianceEvidenceViewSet(ProjectGovernanceViewSet):
+    queryset = ComplianceEvidence.objects.select_related('requirement', 'requirement__project').order_by('-upload_date', 'pk')
     serializer_class = ComplianceEvidenceSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    project_lookup = 'requirement__project'
+    actor_field = 'uploaded_by'
 
-    def get_queryset(self):
-        return ComplianceEvidence.objects.filter(requirement__project__members=self.request.user)
+    def perform_create(self, serializer):
+        project = self.validate_write(serializer)
+        document = serializer.validated_data.get('document')
+        if not document:
+            raise ValidationError({'upload': 'Choose an evidence file.'})
+        org = project.host_organization
+        limit = org.get_plan().max_storage_mb
+        if limit >= 0 and org.get_storage_usage() + document.size / (1024 * 1024) > limit:
+            raise ValidationError({'document': 'This file would exceed the host organization storage limit.'})
+        serializer.save(uploaded_by=self.request.user, review_status='PENDING')
+
+    def perform_update(self, serializer):
+        self.validate_write(serializer)
+        require_compliance_manager(self.request.user)
+        if 'upload' in self.request.data:
+            raise ValidationError({'document': 'Upload new evidence to replace a file.'})
+        serializer.save()
+
+    def require_manager_or_author(self, instance, project):
+        user = self.request.user
+        if not (user.is_admin or instance.uploaded_by_id == user.pk):
+            raise PermissionDenied('Only administrators and the evidence uploader can remove this record.')

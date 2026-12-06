@@ -221,6 +221,7 @@ class AuditTrailSerializer(serializers.ModelSerializer):
     class Meta:
         model = AuditTrail
         fields = '__all__'
+        read_only_fields = ('auditor',)
 
 class ControlTestSerializer(serializers.ModelSerializer):
     tester_details = UserSerializer(source='tester', read_only=True)
@@ -228,6 +229,15 @@ class ControlTestSerializer(serializers.ModelSerializer):
     class Meta:
         model = ControlTest
         fields = '__all__'
+        read_only_fields = ('tester',)
+
+    def validate(self, data):
+        sample_size = data.get('sample_size', getattr(self.instance, 'sample_size', 0))
+        exceptions = data.get('exceptions_found', getattr(self.instance, 'exceptions_found', 0))
+        if sample_size < 0 or not 0 <= exceptions <= sample_size:
+            raise serializers.ValidationError('Enter a nonnegative sample size and an exception count within that sample.')
+        return data
+
 
 class ComplianceRequirementSerializer(serializers.ModelSerializer):
     class Meta:
@@ -235,11 +245,18 @@ class ComplianceRequirementSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class ComplianceEvidenceSerializer(serializers.ModelSerializer):
+    can_remove = serializers.SerializerMethodField()
+    upload = serializers.FileField(source='document', write_only=True, required=False)
     file_url = serializers.SerializerMethodField()
 
     class Meta:
         model = ComplianceEvidence
         fields = '__all__'
+        read_only_fields = ('uploaded_by', 'document')
+
+    def get_can_remove(self, obj):
+        user = _request_user(self)
+        return bool(user and (user.is_admin or obj.uploaded_by_id == user.pk))
 
     def get_file_url(self, obj):
         return obj.document.url if obj.document else None
